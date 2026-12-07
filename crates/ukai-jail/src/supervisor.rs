@@ -491,11 +491,37 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
         None
     };
 
+    // Only attach stored agent-scoped host/registry grants when the run is
+    // using the `agent` profile in proxy mode (never on `tool`/`build` or when
+    // an earlier layer explicitly set `network.mode = "none"`).
+    let agent_proxy = profile == ProfileName::Agent
+        && !layers
+            .iter()
+            .any(|layer| layer.delta.network_mode == Some(crate::network::NetworkMode::None));
+
+    // Validate operator `[jail] agent_hosts`, `toolchains`, and `registries`
+    // unconditionally so config typos always refuse, even on `tool`/`build`.
+    for raw in &operator_jail.agent_hosts {
+        crate::network::HostRule::parse(raw).map_err(|e| {
+            JailError::new(
+                ErrorCode::InvalidConfig,
+                ErrorStage::Resolving,
+                Remediation::Configuration,
+                format!("invalid host `{raw}` in `jail.agent_hosts`: {e}"),
+            )
+            .with_key_path("jail.agent_hosts")
+        })?;
+    }
+    let op_toolchains =
+        crate::toolchains::parse_toolchains(&operator_jail.toolchains, "jail.toolchains")?;
+    let op_registries =
+        crate::toolchains::parse_registries(&operator_jail.registries, "jail.registries")?;
+
     // Per-repo explicit operator grants (`ukai-jail allow host/path --repo`).
     if let Some(approval) = &repo_approval
         && approval.workspace == workspace.to_string_lossy()
     {
-        let allow_hosts = if profile == ProfileName::Agent {
+        let allow_hosts = if agent_proxy {
             approval.grants.allow_hosts.clone()
         } else {
             Vec::new()
@@ -529,7 +555,7 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
 
     // Approved project `[requests]` (digest-pinned by operator).
     if let Some(req) = &approved_requests {
-        let allow_hosts = if profile == ProfileName::Agent {
+        let allow_hosts = if agent_proxy {
             req.allow_hosts.clone()
         } else {
             Vec::new()
@@ -547,10 +573,12 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
         }
     }
 
-    // Capability-level toolchain presets & opt-in registry host groups from
-    // operator config, approved project `[requests]`, and CLI.
-    let mut all_toolchains =
-        crate::toolchains::parse_toolchains(&operator_jail.toolchains, "jail.toolchains")?;
+    // Capability-level toolchain presets & opt-in registry host groups, keeping
+    // provenance separated by true origin (operator config, approved project
+    // requests, and CLI). Only inspect host PATH/RUSTUP_HOME/CARGO_HOME when
+    // at least one toolchain preset is actually requested (guest-native VM runs
+    // must never consult host PATH).
+    let mut all_toolchains = op_toolchains.clone();
     if let Some(req) = &approved_requests {
         for preset in &req.toolchains {
             if !all_toolchains.contains(preset) {
@@ -563,59 +591,97 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
             all_toolchains.push(*preset);
         }
     }
-    let mut all_registries =
-        crate::toolchains::parse_registries(&operator_jail.registries, "jail.registries")?;
-    if profile == ProfileName::Agent
-        && let Some(req) = &approved_requests
-    {
-        for group in &req.registries {
-            if !all_registries.contains(group) {
-                all_registries.push(*group);
-            }
-        }
-    }
-    for group in &args.registry {
-        if !all_registries.contains(group) {
-            all_registries.push(*group);
-        }
-    }
-    let resolved_toolchains = if profile.is_contained() && !all_toolchains.is_empty() {
-        let path_env = (ctx.env_lookup)("PATH");
+    let path_env;
+    let discovery_ctx = if profile.is_contained() && !all_toolchains.is_empty() {
+        path_env = (ctx.env_lookup)("PATH");
         let rustup_home =
             (ctx.env_lookup)("RUSTUP_HOME").map(|b| PathBuf::from(OsString::from_vec(b)));
         let cargo_home =
             (ctx.env_lookup)("CARGO_HOME").map(|b| PathBuf::from(OsString::from_vec(b)));
-        crate::toolchains::resolve(
-            &all_toolchains,
-            &crate::toolchains::DiscoveryContext {
-                path_env: path_env.as_deref(),
-                home: ctx.home.as_deref(),
-                workspace: &workspace,
-                config_dir: &config_dir,
-                data_dir: &data_dir,
-                rustup_home,
-                cargo_home,
-            },
-        )
+        Some(crate::toolchains::DiscoveryContext {
+            path_env: path_env.as_deref(),
+            home: ctx.home.as_deref(),
+            workspace: &workspace,
+            config_dir: &config_dir,
+            data_dir: &data_dir,
+            rustup_home,
+            cargo_home,
+        })
+    } else {
+        None
+    };
+
+    let push_tc_reg_layer = |layers: &mut Vec<Layer>,
+                             origin: LayerOrigin,
+                             presets: &[crate::toolchains::ToolchainPreset],
+                             registries: &[crate::toolchains::RegistryGroup],
+                             extra_hosts: &[String]| {
+        let ro_roots = if let Some(dctx) = discovery_ctx.as_ref()
+            && !presets.is_empty()
+        {
+            crate::toolchains::resolve(presets, dctx).read_only_roots
+        } else {
+            Vec::new()
+        };
+        let mut hosts = crate::toolchains::expand_registry_hosts(registries);
+        for host in extra_hosts {
+            if !hosts.contains(host) {
+                hosts.push(host.clone());
+            }
+        }
+        if !ro_roots.is_empty() || !hosts.is_empty() {
+            layers.push(Layer {
+                origin,
+                base_dir: None,
+                delta: PolicyDelta {
+                    read_only: ro_roots.iter().map(|p| os_bytes(p)).collect(),
+                    network_allow: hosts,
+                    ..PolicyDelta::default()
+                },
+            });
+        }
+    };
+
+    let op_agent_regs = if agent_proxy { &op_registries[..] } else { &[] };
+    let op_agent_hosts = if agent_proxy {
+        &operator_jail.agent_hosts[..]
+    } else {
+        &[]
+    };
+    push_tc_reg_layer(
+        &mut layers,
+        LayerOrigin::OperatorConfig("config.toml".to_owned()),
+        &op_toolchains,
+        op_agent_regs,
+        op_agent_hosts,
+    );
+
+    if let Some(req) = &approved_requests {
+        let req_regs = if agent_proxy { &req.registries[..] } else { &[] };
+        push_tc_reg_layer(
+            &mut layers,
+            LayerOrigin::OperatorConfig("approved-project-requests".to_owned()),
+            &req.toolchains,
+            req_regs,
+            &[],
+        );
+    }
+
+    // Explicit CLI `--toolchain` / `--registry` always pass through so `--registry`
+    // on `tool`/`build` or `--network none` is refused cleanly by `policy::resolve`.
+    push_tc_reg_layer(
+        &mut layers,
+        LayerOrigin::CommandLine,
+        &args.toolchain,
+        &args.registry,
+        &[],
+    );
+
+    let resolved_toolchains = if let Some(dctx) = discovery_ctx.as_ref() {
+        crate::toolchains::resolve(&all_toolchains, dctx)
     } else {
         crate::toolchains::ResolvedToolchains::default()
     };
-    let registry_hosts = crate::toolchains::expand_registry_hosts(&all_registries);
-    if !resolved_toolchains.read_only_roots.is_empty() || !registry_hosts.is_empty() {
-        layers.push(Layer {
-            origin: LayerOrigin::CommandLine,
-            base_dir: None,
-            delta: PolicyDelta {
-                read_only: resolved_toolchains
-                    .read_only_roots
-                    .iter()
-                    .map(|p| os_bytes(p))
-                    .collect(),
-                network_allow: registry_hosts,
-                ..PolicyDelta::default()
-            },
-        });
-    }
     // J12: the derived install roots, an operator layer the project file
     // still narrows.
     layers.extend(program.as_ref().map(from_path::program_layer));
@@ -2304,16 +2370,34 @@ fn run_with(
     }
 }
 
-/// The §8.2 preparation budget for one run. The VM tier's first run pays a
-/// cold guest boot inside it (measured 30-90s on the qualified image), so a
-/// `--vm` run adds the boot-scale budget the platform names; every other run,
-/// and every non-macOS build (which has no `--vm`), keeps the 30 seconds.
-fn prepare_budget(args: &RunArgs) -> Duration {
+/// True when this run executes through the macOS warm microVM (`VmPlatform`),
+/// either via explicit `--vm` or automatic default selection on macOS (the
+/// only platform whose host state identity is macOS while its guest policy
+/// identity is Linux).
+fn is_macos_vm(ctx: &Context, args: &RunArgs) -> bool {
     #[cfg(target_os = "macos")]
-    if args.vm {
+    {
+        args.requests_vm()
+            || (ctx.platform.state_identity().os == crate::records::Os::Macos
+                && ctx.platform.identity().os == crate::records::Os::Linux)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (ctx, args);
+        false
+    }
+}
+
+/// The §8.2 preparation budget for one run. The VM tier's first run pays a
+/// cold guest boot inside it (measured 30-90s on the qualified image), so any
+/// macOS VM-backed run adds the boot-scale budget the platform names; every
+/// other run, and every non-macOS build, keeps the 30 seconds.
+fn prepare_budget(ctx: &Context, args: &RunArgs) -> Duration {
+    #[cfg(target_os = "macos")]
+    if is_macos_vm(ctx, args) {
         return crate::platform::macos::vm::SERVE_TIMEOUT + PREPARE_BUDGET;
     }
-    let _ = args;
+    let _ = (ctx, args);
     PREPARE_BUDGET
 }
 
@@ -2378,7 +2462,7 @@ fn run_inner(
     // J18 (jail-macos.md §6): valid syntax can request a guarantee this
     // backend cannot provide. `none` has no contained guest boundary, so
     // this is a pre-exec guarantee refusal (125), not a usage error (2).
-    if args.requests_vm() && plan.resolved.snapshot.profile == ProfileName::None {
+    if is_macos_vm(ctx, args) && plan.resolved.snapshot.profile == ProfileName::None {
         return Err(JailError::new(
             ErrorCode::UnsupportedPlatform,
             ErrorStage::Resolving,
@@ -2441,7 +2525,7 @@ fn run_inner(
     // run pays a cold guest boot inside the same budget (measured 30-90s on
     // the qualified image), so its budget is the boot-scale one the platform
     // already names; warm attempts answer in milliseconds either way.
-    let budget = Budget::new(prepare_budget(args));
+    let budget = Budget::new(prepare_budget(ctx, args));
     // Step 1: allocate and lock private state before anything else exists.
     let attempt_id = supplied_attempt_id.unwrap_or_else(AttemptId::generate);
     let quiet = plan.quiet;

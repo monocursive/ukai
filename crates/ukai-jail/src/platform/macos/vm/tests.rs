@@ -275,10 +275,9 @@ fn vm_revokes_a_removed_source_once_and_requires_the_exact_acknowledgement() {
     for wrong_ack in [false, true] {
         let (mut run, mut peer, root) = running();
         let (source, secret) = staged_test_source(root.path());
-        run.inner.vault_lease = secret.staged_source_lease().unwrap().into();
-        run.revocation = Some(
-            revocation::Watch::start(&run.inner.connection, run.inner.vault_lease.clone()).unwrap(),
-        );
+        let lease: revocation::Sources = secret.staged_source_lease().unwrap().into();
+        run.inner.vault_lease = Some(lease.clone());
+        run.revocation = Some(revocation::Watch::start(&run.inner.connection, lease).unwrap());
         peer.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
         std::fs::remove_file(source).unwrap();
         let mut line = String::new();
@@ -331,7 +330,7 @@ fn vm_unsolicited_revocation_ack_refuses() {
 fn vm_revoked_source_refuses_before_sending_run() {
     let (mut run, mut peer, root) = running();
     let (source, secret) = staged_test_source(root.path());
-    run.inner.vault_lease = secret.staged_source_lease().unwrap().into();
+    run.inner.vault_lease = Some(secret.staged_source_lease().unwrap().into());
     std::fs::remove_file(source).unwrap();
     assert!(Box::new(run.inner).release().is_err());
     assert_eq!(
@@ -348,10 +347,9 @@ fn vm_revocation_survives_blocked_stdout_and_stderr_without_changing_output_flag
     for stderr in [false, true] {
         let (mut run, mut peer, root) = running();
         let (source, secret) = staged_test_source(root.path());
-        run.inner.vault_lease = secret.staged_source_lease().unwrap().into();
-        run.revocation = Some(
-            revocation::Watch::start(&run.inner.connection, run.inner.vault_lease.clone()).unwrap(),
-        );
+        let lease: revocation::Sources = secret.staged_source_lease().unwrap().into();
+        run.inner.vault_lease = Some(lease.clone());
+        run.revocation = Some(revocation::Watch::start(&run.inner.connection, lease).unwrap());
         let (output, held_reader) = UnixStream::pair().unwrap();
         let inspected = output.try_clone().unwrap();
         // Fill the stand-in output, then restore its blocking mode before
@@ -452,10 +450,9 @@ fn vm_verified_completion_without_a_revocation_ack_is_settlement_not_acknowledge
     use std::io::{BufRead as _, BufReader};
     let (mut run, mut peer, root) = running();
     let (source, secret) = staged_test_source(root.path());
-    run.inner.vault_lease = secret.staged_source_lease().unwrap().into();
-    run.revocation = Some(
-        revocation::Watch::start(&run.inner.connection, run.inner.vault_lease.clone()).unwrap(),
-    );
+    let lease: revocation::Sources = secret.staged_source_lease().unwrap().into();
+    run.inner.vault_lease = Some(lease.clone());
+    run.revocation = Some(revocation::Watch::start(&run.inner.connection, lease).unwrap());
     std::fs::remove_file(source).unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut request = String::new();
@@ -492,6 +489,7 @@ fn running_with(network: image::GuestNetwork) -> (VmRunning, UnixStream, tempfil
     let execution = VmExecution {
         attempt_dir: dir.path().to_path_buf(),
         attempt_id: "host-attempt".into(),
+        workspace: dir.path().to_path_buf(),
         connection,
         sockets: (dir.path().join("control.sock"), socket),
         boot_id: "host-boot".into(),
@@ -516,7 +514,10 @@ fn running_with(network: image::GuestNetwork) -> (VmRunning, UnixStream, tempfil
         .unwrap(),
         network,
         guest_policy_digest: GUEST_POLICY.into(),
-        vault_lease: revocation::Sources::default(),
+        vault_lease: Some(revocation::Sources::default()),
+        host_proxy: None,
+        pty: None,
+        isolated: false,
         native_program: None,
         native_binding: None,
         stdout: std::fs::File::create(dir.path().join("stdout")).unwrap(),
@@ -537,6 +538,8 @@ fn running_with(network: image::GuestNetwork) -> (VmRunning, UnixStream, tempfil
             finished: false,
             failed: false,
             revocation: None,
+            pty_session: None,
+            pty_stdin_eof: false,
         },
         peer,
         dir,
@@ -1273,12 +1276,16 @@ fn the_carried_shapes_pass() {
     }
 }
 
-/// The reviewer's probe (C1): every host gate used to pass. Each element
-/// now refuses, one at a time, until only the carried shape is left.
+/// Phase 3 lifts the artificial pre-Phase-3 walls: workspace-relative
+/// `--deny-read`, `--ro`, arbitrary resource ceilings (`mem`, `storage`,
+/// `cpu`, `pids`), `--isolate`, `cwd`, `commands`, `--observe on`, and
+/// `terminal = attached` are all carried to upgraded guests (`PolicyCarry`),
+/// while legacy guests without `policy_carry` still fail closed via
+/// `legacy_carry_compatible`.
 #[test]
 fn the_reviewer_probe_refuses_each_element_in_turn() {
     let mb = |n: u64| n * 1024 * 1024;
-    let mut delta = PolicyDelta {
+    let delta = PolicyDelta {
         deny_read: vec![b"secret".to_vec()],
         limits: Ceilings {
             mem: Some(Ceiling {
@@ -1305,38 +1312,37 @@ fn the_reviewer_probe_refuses_each_element_in_turn() {
         },
         ..PolicyDelta::default()
     };
-    let mut refused = Vec::new();
-    loop {
-        let snapshot = snapshot(ProfileName::Agent, delta.clone());
-        let Some(field) = field(&snapshot) else { break };
-        // Every refusal is also the prepare-time one, before any contact.
-        let error = validate_policy(&snapshot).unwrap_err();
-        assert!(error.message.contains(&format!("`{field}`")), "{error}");
-        assert!(error.message.contains("no guest was contacted"), "{error}");
-        match field.as_str() {
-            "filesystem.deny_read" => delta.deny_read.clear(),
-            "limits.pids" => delta.limits.pids = None,
-            "limits.mem" => delta.limits.mem = None,
-            "limits.storage" => delta.limits.storage = None,
-            "limits.cpu" => delta.limits.cpu = None,
-            other => panic!("unexpected refusal {other}"),
-        }
-        refused.push(field);
-    }
+    let carried_snap = snapshot(ProfileName::Agent, delta);
     assert_eq!(
-        refused,
-        [
-            "filesystem.deny_read",
-            "limits.pids",
-            "limits.mem",
-            "limits.storage",
-            "limits.cpu"
-        ]
+        field(&carried_snap),
+        None,
+        "Phase 3 carries workspace deny-read and custom limits"
     );
+    let carry = build_policy_carry(&carried_snap);
+    assert_eq!(carry.deny_read, vec!["secret"]);
+    assert_eq!(carry.limits.len(), 4);
+    assert!(
+        legacy_carry_compatible(&carried_snap, 60).is_err(),
+        "legacy guests without policy_carry still refuse"
+    );
+
+    // Host-absolute paths outside the workspace, all_descendants coverage,
+    // and out-of-range walls still refuse before any guest contact.
+    let mut host_only = carried_snap;
+    host_only
+        .filesystem
+        .deny_read
+        .push(crate::policy::PathRef::host(NativeString::Text(
+            "/etc/shadow".into(),
+        )));
+    let error = validate_policy(&host_only).unwrap_err();
+    assert!(error.message.contains("`filesystem.deny_read`"), "{error}");
+    assert!(error.message.contains("no guest was contacted"), "{error}");
 }
 
-/// The reviewer's second probe: `tool` with a read-only narrowing and
-/// `protected_coverage = all_descendants` passed with neither field sent.
+/// Workspace-relative `--ro` and `--deny-read` are carried in Phase 3,
+/// while `protected_coverage = all_descendants` and host-absolute paths
+/// outside the workspace remain honestly refused.
 #[test]
 fn narrowed_grants_and_coverage_refuse_for_tool_too() {
     let narrowed = snapshot(
@@ -1347,7 +1353,19 @@ fn narrowed_grants_and_coverage_refuse_for_tool_too() {
             ..PolicyDelta::default()
         },
     );
-    assert_eq!(field(&narrowed).as_deref(), Some("filesystem.read_only"));
+    assert_eq!(field(&narrowed), None);
+    assert_eq!(build_policy_carry(&narrowed).read_only, vec!["docs"]);
+
+    let host_ro = snapshot(
+        ProfileName::Tool,
+        PolicyDelta {
+            read_only: vec![b"/opt/host-only".to_vec()],
+            limits: wall(60),
+            ..PolicyDelta::default()
+        },
+    );
+    assert_eq!(field(&host_ro).as_deref(), Some("filesystem.read_only"));
+
     let covered = snapshot(
         ProfileName::Tool,
         PolicyDelta {
@@ -1368,11 +1386,12 @@ fn narrowed_grants_and_coverage_refuse_for_tool_too() {
             ..PolicyDelta::default()
         },
     );
-    assert_eq!(field(&deny).as_deref(), Some("filesystem.deny_read"));
+    assert_eq!(field(&deny), None);
+    assert_eq!(build_policy_carry(&deny).deny_read, vec!["private"]);
 }
 
-/// Every element outside the carry set refuses with its own field, for the
-/// profile that can express it.
+/// Every element genuinely outside the Phase 3 carry set refuses with its
+/// own field before any guest contact.
 #[test]
 fn every_element_outside_the_carry_set_refuses_with_its_field() {
     let ceiling = |value: &str, required: bool| LimitCeiling {
@@ -1382,21 +1401,11 @@ fn every_element_outside_the_carry_set_refuses_with_its_field() {
     type Mutate = Box<dyn Fn(&mut PolicySnapshot)>;
     let cases: Vec<(&str, PolicySnapshot, Mutate)> = vec![
         (
-            "terminal",
-            tool(),
-            Box::new(|s| s.terminal = Some(crate::policy::TerminalMode::Attached)),
-        ),
-        (
             "lifetime_boundary",
             tool(),
             Box::new(|s| {
                 s.lifetime_boundary = Some(crate::policy::LifetimeBoundary::KernelBound);
             }),
-        ),
-        (
-            "commands",
-            tool(),
-            Box::new(|s| s.commands.deny.push("rm -rf".into())),
         ),
         (
             "roots.scratch",
@@ -1410,7 +1419,7 @@ fn every_element_outside_the_carry_set_refuses_with_its_field() {
         (
             "roots.cwd",
             tool(),
-            Box::new(|s| s.roots.cwd = NativeString::Text("sub".into())),
+            Box::new(|s| s.roots.cwd = NativeString::Text("../escape".into())),
         ),
         (
             "roots.vendor_state",
@@ -1441,9 +1450,6 @@ fn every_element_outside_the_carry_set_refuses_with_its_field() {
             agent(),
             Box::new(|s| s.network.mode = crate::network::NetworkMode::None),
         ),
-        // A TLS-only entry the guest grammar cannot express (an omitted
-        // port always means 443), and an allow entry that does not
-        // re-parse to itself: what the guest would apply differs.
         (
             "network.tls_only",
             agent(),
@@ -1467,37 +1473,12 @@ fn every_element_outside_the_carry_set_refuses_with_its_field() {
         (
             "limits.wall",
             tool(),
-            Box::new(move |s| s.limits.wall = Some(ceiling("301000", true))),
+            Box::new(move |s| s.limits.wall = Some(ceiling("86401000", true))),
         ),
         (
             "limits.wall",
             tool(),
             Box::new(move |s| s.limits.wall = Some(ceiling("1500", true))),
-        ),
-        (
-            "limits.mem",
-            tool(),
-            Box::new(move |s| s.limits.mem = Some(ceiling("1073741824", true))),
-        ),
-        (
-            "limits.swap",
-            tool(),
-            Box::new(move |s| s.limits.swap = Some(ceiling("1048576", true))),
-        ),
-        (
-            "limits.pids",
-            tool(),
-            Box::new(move |s| s.limits.pids = Some(ceiling("32", false))),
-        ),
-        (
-            "limits.inodes",
-            tool(),
-            Box::new(move |s| s.limits.inodes = Some(ceiling("1000", false))),
-        ),
-        (
-            "observation.mode",
-            tool(),
-            Box::new(|s| s.observation.mode = crate::records::ObserveMode::On),
         ),
         (
             "observation.evidence",
@@ -1519,8 +1500,8 @@ fn every_element_outside_the_carry_set_refuses_with_its_field() {
             tool(),
             Box::new(|s| {
                 s.environment.bindings.push(crate::policy::EnvBinding {
-                    name: "TERM".into(),
-                    value: crate::policy::EnvValue::Native(NativeString::Text("dumb".into())),
+                    name: "CUSTOM_EXTRA".into(),
+                    value: crate::policy::EnvValue::Native(NativeString::Text("1".into())),
                 });
             }),
         ),
@@ -1551,9 +1532,9 @@ fn every_element_outside_the_carry_set_refuses_with_its_field() {
     }
 }
 
-/// The host's own environment never reaches the guest: a host `TERM`, or a
-/// `LANG` other than the guest's, is a binding the guest jail would not
-/// apply.
+/// Phase 3 carries contained environment variables (`LANG`, `TERM`, `TZ`)
+/// cleanly across the VM boundary, while legacy guests without `policy_carry`
+/// still require `LANG=C.UTF-8` alone.
 #[test]
 fn host_environment_values_the_guest_does_not_have_refuse() {
     let host = |pairs: &'static [(&'static str, &'static str)]| {
@@ -1568,7 +1549,7 @@ fn host_environment_values_the_guest_does_not_have_refuse() {
         limits: wall(60),
         ..PolicyDelta::default()
     };
-    for (pairs, carried) in [
+    for (pairs, legacy_ok) in [
         (&[("LANG", "C.UTF-8")][..], true),
         (&[][..], false),
         (&[("LANG", "en_US.UTF-8")][..], false),
@@ -1580,9 +1561,14 @@ fn host_environment_values_the_guest_does_not_have_refuse() {
     ] {
         let snapshot = resolved_with(ProfileName::Tool, &host(pairs), delta()).snapshot;
         assert_eq!(
-            field(&snapshot).as_deref(),
-            (!carried).then_some("environment.bindings"),
-            "{pairs:?}"
+            field(&snapshot),
+            None,
+            "Phase 3 carries contained env {pairs:?}"
+        );
+        assert_eq!(
+            legacy_carry_compatible(&snapshot, 60).is_ok(),
+            legacy_ok,
+            "legacy compatibility for {pairs:?}"
         );
     }
 }
@@ -1626,7 +1612,9 @@ fn the_launch_group_carries_vault_credentials_only() {
         let refusal = not_carried(&snapshot).unwrap_or_else(|| panic!("{text} passed"));
         assert_eq!(refusal.field, expected, "{text}");
     }
-    // Refresh and persistent state, set on the snapshot directly.
+    // Phase 3 allows vault refresh (executed on the macOS host vault;
+    // refused at prepare time only if the guest lacks host_vault_proxy),
+    // while persistent state stays refused.
     let mut refreshed = agent_with_launch(VAULT_LAUNCH);
     refreshed.launch.as_mut().unwrap().credentials[0]
         .vault
@@ -1638,10 +1626,7 @@ fn the_launch_group_carries_vault_credentials_only() {
         }))
         .unwrap(),
     );
-    assert_eq!(
-        field(&refreshed).as_deref(),
-        Some("launch.credentials.api.token.vault.refresh")
-    );
+    assert_eq!(field(&refreshed), None);
     let mut persistent = agent_with_launch(VAULT_LAUNCH);
     persistent.launch.as_mut().unwrap().state_discard = Some(Vec::new());
     assert_eq!(field(&persistent).as_deref(), Some("launch.state_discard"));
@@ -2687,7 +2672,9 @@ fn status(live_workspace: Option<&Path>, guest_nat: bool) -> protocol::FromContr
         idle_seconds: 600,
         live_workspace: live_workspace.map(|path| path.display().to_string()),
         live_workspace_facts: None,
+        live_workspace_read_only: false,
         guest_nat,
+        host_proxy_ready: false,
     }
 }
 
@@ -3503,6 +3490,7 @@ fn ready(boot_id: &str) -> protocol::FromVm {
             native_program: None,
             secret_revocation: Some(protocol::SECRET_REVOCATION_CONTRACT.into()),
             journal_export: Some(protocol::JOURNAL_EXPORT_CONTRACT.into()),
+            ..protocol::GuestContracts::default()
         }),
     }
 }
@@ -3701,6 +3689,7 @@ fn missing_or_unknown_guest_contracts_refuse_before_secret_prepare_but_allow_pla
         native_program: None,
         secret_revocation: Some(protocol::SECRET_REVOCATION_CONTRACT.into()),
         journal_export: Some(protocol::JOURNAL_EXPORT_CONTRACT.into()),
+        ..protocol::GuestContracts::default()
     };
     let unsupported = [
         None,
@@ -4270,10 +4259,10 @@ fn a_ceiling_that_is_not_a_number_is_not_carried() {
             key: {"value": "lots", "required": false},
         }))
         .unwrap();
-        let refusal = carried_limits(&limits).unwrap_err();
+        let refusal = carried_limits(ProfileName::Tool, Os::Linux, &limits).unwrap_err();
         assert_eq!(refusal.field, format!("limits.{key}"));
         assert!(
-            refusal.detail.contains("is not a number"),
+            refusal.detail.contains("not a valid limit"),
             "{}",
             refusal.detail
         );
@@ -4500,10 +4489,9 @@ fn native_source_only_handoff_uses_the_independent_revocation_watch() {
     )
     .unwrap();
     let (mut run, mut peer, _root) = running();
-    run.inner.vault_lease =
-        revocation::Sources::Guest(crate::vault::transport::SourceLease(handoff.sources));
-    let watch =
-        revocation::Watch::start(&run.inner.connection, run.inner.vault_lease.clone()).unwrap();
+    let lease = revocation::Sources::Guest(crate::vault::transport::SourceLease(handoff.sources));
+    run.inner.vault_lease = Some(lease.clone());
+    let watch = revocation::Watch::start(&run.inner.connection, lease).unwrap();
     std::fs::remove_file(
         context
             .env_settings
@@ -4529,7 +4517,7 @@ fn native_source_only_handoff_uses_the_independent_revocation_watch() {
         .acknowledge(&[native::tests::input("primary_credential_id")])
         .unwrap();
     assert!(watch.acknowledged());
-    assert!(run.inner.vault_lease.check().is_err());
+    assert!(run.inner.vault_lease.as_ref().unwrap().check().is_err());
 }
 
 #[test]
@@ -4714,4 +4702,488 @@ fn sampling_data_failure_does_not_replace_the_verified_guest_execution_outcome()
         assert!(!run.failed);
         writer.join().unwrap();
     }
+}
+
+#[test]
+fn phase3_host_vault_proxy_keeps_raw_secrets_on_host_and_merges_coverage() {
+    let (_volume, workspace) = shareable_workspace();
+    let snapshot = agent_with_launch(VAULT_LAUNCH);
+    let raw_secret = b"phase3-host-only-secret-value-never-crosses";
+    let secret = staged_secret(&snapshot, raw_secret);
+    let data = common_temp();
+    let attempt_dir = data.path().join("attempt");
+    std::fs::create_dir(&attempt_dir).unwrap();
+    let plan = PreparedPlan {
+        workspace: workspace.clone(),
+        attempt_dir: attempt_dir.clone(),
+        ..prepared_plan(snapshot.clone(), Some("svc"), vec![secret])
+    };
+    let (sent, observed) = std::sync::mpsc::channel();
+    let phase3_contracts = protocol::GuestContracts {
+        secret_revocation: Some(protocol::SECRET_REVOCATION_CONTRACT.into()),
+        journal_export: Some(protocol::JOURNAL_EXPORT_CONTRACT.into()),
+        host_vault_proxy: Some(protocol::HOST_VAULT_PROXY_CONTRACT.into()),
+        policy_carry: Some(protocol::POLICY_CARRY_CONTRACT.into()),
+        pty: Some(protocol::PTY_CONTRACT.into()),
+        isolate: Some(protocol::ISOLATE_CONTRACT.into()),
+        ..protocol::GuestContracts::default()
+    };
+    let mut service_status = status(Some(&workspace), false);
+    if let protocol::FromControl::Status {
+        host_proxy_ready, ..
+    } = &mut service_status
+    {
+        *host_proxy_ready = true;
+    }
+    let platform = platform(data.path());
+    let control_socket = platform.control_socket();
+    let server = fake_control(control_socket.clone(), Duration::ZERO, service_status);
+    while !control::is_listening(&control_socket) {
+        std::thread::yield_now();
+    }
+    let listener = UnixListener::bind(control::attempt_socket(data.path())).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut greeting = ready("vm-test");
+        if let protocol::FromVm::Ready {
+            guest_contracts, ..
+        } = &mut greeting
+        {
+            *guest_contracts = Some(phase3_contracts);
+        }
+        stream
+            .write_all(&protocol::encode(&greeting).unwrap())
+            .unwrap();
+        let request = read_line(&mut stream);
+        sent.send(request).unwrap();
+        stream
+            .write_all(
+                &protocol::encode(&protocol::FromVm::Prepared {
+                    kernel: "6.14.0".into(),
+                    staged_secrets: Vec::new(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        // Wait for ToVm::Run and send Released + receipt + Done
+        let run_line = read_line(&mut stream);
+        assert_eq!(
+            protocol::decode::<protocol::ToVm>(&run_line).unwrap(),
+            protocol::ToVm::Run
+        );
+        stream
+            .write_all(
+                &protocol::encode(&protocol::FromVm::Released { supervisor_pid: 42 }).unwrap(),
+            )
+            .unwrap();
+        stream
+    });
+
+    let prepared = VmExecution::prepare(&platform, plan, Sinks { trace: None }, None)
+        .expect("Phase 3 host-proxy prepare succeeds without guest NAT");
+    let raw_wire = observed.recv_timeout(Duration::from_secs(5)).unwrap();
+    let wire_text = std::str::from_utf8(&raw_wire).unwrap();
+    assert!(
+        !wire_text.contains(std::str::from_utf8(raw_secret).unwrap()),
+        "raw secret must NEVER appear on wire: {wire_text}"
+    );
+    assert!(
+        !wire_text.contains("PRIVATE KEY"),
+        "CA private key must NEVER appear on wire"
+    );
+    let protocol::ToVm::Prepare {
+        secrets,
+        launch,
+        host_proxy: Some(hp_spec),
+        policy: Some(_),
+        ..
+    } = protocol::decode(&raw_wire).unwrap()
+    else {
+        panic!("expected Prepare with host_proxy and policy: {wire_text}");
+    };
+    assert!(secrets.is_empty(), "no secrets cross in host-proxy mode");
+    assert!(launch.is_none(), "no guest launch TOML in host-proxy mode");
+    assert_eq!(hp_spec.vsock_port, protocol::PROXY_VSOCK_PORT);
+    assert!(hp_spec.socket_path.is_some());
+    assert!(
+        hp_spec
+            .ca_pem
+            .as_deref()
+            .is_some_and(|p| p.contains("-----BEGIN CERTIFICATE-----"))
+    );
+    assert_eq!(hp_spec.env.len(), 1);
+    assert!(hp_spec.env[0].1.starts_with("vault:"));
+
+    let expected_digest = prepared.guest_policy_digest.clone();
+    let expected_argv = prepared.argv_digest.clone();
+    let expected_attempt = prepared.attempt_id.clone();
+    let mut running = Box::new(prepared).release().expect("release succeeds");
+    let mut stream = peer.join().unwrap();
+
+    let mut guest_receipt = receipt();
+    guest_receipt["attempt_id"] = Value::String("guest-att-p3".into());
+    guest_receipt["argv_digest"] = Value::String(expected_argv.clone());
+    guest_receipt["policy"]["name"] = Value::String("agent".into());
+    guest_receipt["policy"]["digest"] = Value::String(expected_digest);
+    guest_receipt["applied"]["limits"][0]["requested"] = Value::String("60000".into());
+    guest_receipt["applied"]["network"] = serde_json::json!({
+        "mode": "proxy",
+        "mechanism": "linux-proxy",
+        "allowed_hosts": snapshot.network.allow,
+        "tls_only": snapshot.network.tls_only,
+    });
+    let guest_binding = protocol::ReceiptBinding {
+        attempt_id: expected_attempt,
+        boot_id: "vm-test".into(),
+        guest_attempt_id: "guest-att-p3".into(),
+        guest_boot_id: "guest-boot".into(),
+        profile: "agent".into(),
+        argv_digest: expected_argv,
+        native_program: None,
+        sampled_exposure_sha256: None,
+    };
+    let (sha256, data) = encoded(&guest_receipt);
+    stream
+        .write_all(
+            &protocol::encode(&protocol::FromVm::BoundReceipt {
+                sha256,
+                data,
+                binding: guest_binding,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    stream
+        .write_all(&protocol::encode(&done(0)).unwrap())
+        .unwrap();
+
+    let event = running.wait(soon());
+    assert!(
+        matches!(event, RunEvent::TargetExited { code: 0 }),
+        "{event:?}"
+    );
+    assert_eq!(running.wait_tree(Duration::ZERO).tree_empty, Some(true));
+    let facts = running.guest_facts().expect("verified guest facts");
+    assert_eq!(
+        facts.applied.network.mechanism.as_deref(),
+        Some("macos-host-proxy+vsock-tunnel+guest-loopback-bridge")
+    );
+    assert_eq!(
+        facts.details.get("proxy_mode").and_then(Value::as_str),
+        Some("macos-host-proxy+vsock-1025")
+    );
+    assert!(
+        facts.details.contains_key("host_vault"),
+        "host vault details merged into receipt"
+    );
+    assert!(attempt_dir.join("evidence/jail.json").exists());
+    join_control(server, &control_socket);
+}
+
+#[test]
+fn phase3_legacy_guest_without_contracts_refuses_extended_policy_and_refresh() {
+    let (_volume, workspace) = shareable_workspace();
+    // 1. Long wall (>300s) refuses against legacy guest without policy_carry
+    let long_wall = snapshot(
+        ProfileName::Tool,
+        PolicyDelta {
+            limits: wall(1800),
+            ..PolicyDelta::default()
+        },
+    );
+    assert_eq!(field(&long_wall), None, "Phase 3 accepts 1800s wall");
+    let plan = PreparedPlan {
+        workspace: workspace.clone(),
+        ..prepared_plan(long_wall, None, Vec::new())
+    };
+    let result = prepare_against(
+        plan,
+        status(Some(&workspace), false),
+        |mut stream| {
+            stream
+                .write_all(&protocol::encode(&ready("vm-test")).unwrap())
+                .unwrap();
+        },
+        Duration::from_secs(5),
+    )
+    .expect("prepare finished");
+    let err = result.unwrap_err();
+    assert!(
+        err.contains("policy_carry"),
+        "names missing contract: {err}"
+    );
+
+    // 2. Vault refresh refuses against legacy guest without host_vault_proxy
+    let mut refreshed = agent_with_launch(VAULT_LAUNCH);
+    refreshed.launch.as_mut().unwrap().credentials[0]
+        .vault
+        .as_mut()
+        .unwrap()
+        .refresh = Some(
+        serde_json::from_value(serde_json::json!({
+            "token_url": "https://auth.example.com/token", "client_id": "svc"
+        }))
+        .unwrap(),
+    );
+    let cred_dir = common_temp();
+    let cred_file = cred_dir.path().join("token.json");
+    std::fs::write(
+        &cred_file,
+        br#"{"access_token":"tok-refresh-1","refresh_token":"ref-token-1","expires_at":4102444800}"#,
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(cred_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let cred_canon = std::fs::canonicalize(&cred_file).unwrap();
+    let cred_decl = &refreshed.launch.as_ref().unwrap().credentials[0];
+    let secret = Arc::new(
+        crate::vault::Secret::from_source(
+            cred_decl.id.clone(),
+            cred_decl.vault.clone().unwrap(),
+            cred_canon.as_os_str().as_encoded_bytes().to_vec(),
+            Vec::new(),
+        )
+        .unwrap(),
+    );
+    let plan = PreparedPlan {
+        workspace: workspace.clone(),
+        ..prepared_plan(refreshed, Some("svc"), vec![secret])
+    };
+    let result = prepare_against(
+        plan,
+        status(Some(&workspace), true),
+        |mut stream| {
+            stream
+                .write_all(&protocol::encode(&ready("vm-test")).unwrap())
+                .unwrap();
+        },
+        Duration::from_secs(5),
+    )
+    .expect("prepare finished");
+    let err = result.unwrap_err();
+    assert!(
+        err.contains("host_vault_proxy"),
+        "names missing contract: {err}"
+    );
+}
+
+#[test]
+fn phase3_isolated_overlay_export_rewrites_manifest_and_applies_on_macos() {
+    let (mut run, mut peer, root) = running();
+    let host_ws = tempfile::tempdir().unwrap();
+    std::fs::write(host_ws.path().join("existing.txt"), b"old\n").unwrap();
+    run.inner.workspace = host_ws.path().to_path_buf();
+    run.inner.isolated = true;
+
+    let patch = "--- a/existing.txt\n+++ b/existing.txt\n@@ -1 +1 @@\n-old\n+new\n";
+    let patch_sha = format!(
+        "sha256:{}",
+        image::hex(&sha2::Sha256::digest(patch.as_bytes()))
+    );
+    let old_sha = format!("sha256:{}", image::hex(&sha2::Sha256::digest(b"old\n")));
+    let mut base_digests = BTreeMap::new();
+    base_digests.insert("existing.txt".to_owned(), old_sha);
+    let guest_manifest = crate::overlay::OverlayManifest {
+        schema: crate::overlay::SCHEMA_OVERLAY.to_owned(),
+        attempt_id: "att_guest_internal".to_owned(),
+        workspace: "/mnt/workspace".to_owned(),
+        status: crate::overlay::OverlayStatus::Pending,
+        created_at: "2026-12-07T00:00:00Z".to_owned(),
+        updated_at: None,
+        patch_sha256: patch_sha,
+        patch_bytes: patch.len() as u64,
+        added: 1,
+        modified: 1,
+        deleted: 0,
+        changes: vec![
+            crate::overlay::OverlayChange {
+                path: "added.txt".to_owned(),
+                kind: crate::overlay::ChangeKind::Added,
+                entry: crate::overlay::EntryKind::File,
+                mode: Some(0o644),
+                blocked: false,
+                sensitive: false,
+                binary: false,
+            },
+            crate::overlay::OverlayChange {
+                path: "existing.txt".to_owned(),
+                kind: crate::overlay::ChangeKind::Modified,
+                entry: crate::overlay::EntryKind::File,
+                mode: Some(0o644),
+                blocked: false,
+                sensitive: false,
+                binary: false,
+            },
+        ],
+        blocked_paths: Vec::new(),
+        sensitive_paths: Vec::new(),
+        base_digests,
+        patch_truncated: false,
+    };
+    let manifest_bytes = serde_json::to_vec(&guest_manifest).unwrap();
+    let (sha256, data) = encoded(&receipt());
+    let writer = std::thread::spawn(move || {
+        for frame in [
+            protocol::FromVm::File {
+                group: "overlay".into(),
+                path: "overlay.json".into(),
+                executable: false,
+                data: protocol::encode_data(&manifest_bytes),
+            },
+            protocol::FromVm::File {
+                group: "overlay".into(),
+                path: "overlay.patch".into(),
+                executable: false,
+                data: protocol::encode_data(patch.as_bytes()),
+            },
+            protocol::FromVm::File {
+                group: "overlay".into(),
+                path: "upper/existing.txt".into(),
+                executable: false,
+                data: protocol::encode_data(b"new\n"),
+            },
+            protocol::FromVm::File {
+                group: "overlay".into(),
+                path: "upper/added.txt".into(),
+                executable: false,
+                data: protocol::encode_data(b"hello from vm\n"),
+            },
+            protocol::FromVm::BoundReceipt {
+                sha256,
+                data,
+                binding: binding(),
+            },
+            done(0),
+        ] {
+            peer.write_all(&protocol::encode(&frame).unwrap()).unwrap();
+        }
+    });
+    assert!(matches!(
+        run.wait(soon()),
+        RunEvent::TargetExited { code: 0 }
+    ));
+    writer.join().unwrap();
+
+    // Verify overlay.json was rewritten to macOS host workspace + attempt_id
+    let saved: crate::overlay::OverlayManifest =
+        serde_json::from_slice(&std::fs::read(root.path().join("overlay.json")).unwrap()).unwrap();
+    assert_eq!(saved.attempt_id, "host-attempt");
+    assert_eq!(saved.workspace, host_ws.path().display().to_string());
+
+    // Apply the exported VM overlay natively on macOS!
+    let resolved = crate::overlay::ResolvedOverlay {
+        attempt_dir: root.path().to_path_buf(),
+        manifest: saved,
+    };
+    let report = crate::overlay::apply_attempt(&resolved, crate::overlay::ApplyOptions::default())
+        .expect("exported VM overlay applies cleanly on macOS");
+    assert_eq!(report.applied_count, 2);
+    assert_eq!(
+        std::fs::read_to_string(host_ws.path().join("existing.txt")).unwrap(),
+        "new\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(host_ws.path().join("added.txt")).unwrap(),
+        "hello from vm\n"
+    );
+}
+
+#[test]
+fn phase3_auto_recycle_stops_mismatched_idle_serve_and_respawns() {
+    let data = common_temp();
+    let platform = platform(data.path());
+    let ws_a = common_temp();
+    let ws_b = common_temp();
+    let socket = platform.control_socket();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+
+    // Stand-in idle serve currently attached to ws_a (RW), accepting Status -> Stop and exiting
+    let listener = UnixListener::bind(&socket).unwrap();
+    let sock_for_old = socket.clone();
+    let ws_a_path = ws_a.path().to_path_buf();
+    let old_serve = std::thread::spawn(move || {
+        loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = Vec::new();
+            let mut b = [0u8; 1];
+            while stream.read(&mut b).unwrap_or(0) == 1 && b[0] != b'\n' {
+                line.push(b[0]);
+            }
+            if line.is_empty() {
+                continue;
+            }
+            match protocol::decode::<protocol::ToControl>(&line).unwrap() {
+                protocol::ToControl::Status => {
+                    let mut st = status(Some(&ws_a_path), false);
+                    if let protocol::FromControl::Status {
+                        host_proxy_ready, ..
+                    } = &mut st
+                    {
+                        *host_proxy_ready = true;
+                    }
+                    stream.write_all(&protocol::encode(&st).unwrap()).unwrap();
+                }
+                protocol::ToControl::Stop => {
+                    stream
+                        .write_all(
+                            &protocol::encode(&protocol::FromControl::Stopping {
+                                schema: protocol::SCHEMA_CONTROL.into(),
+                            })
+                            .unwrap(),
+                        )
+                        .unwrap();
+                    drop(listener);
+                    let _ = std::fs::remove_file(&sock_for_old);
+                    return;
+                }
+            }
+        }
+    });
+
+    // Write a tiny stand-in executable that binds the new control socket reporting ws_b + share_ro=true
+    let new_serve_script = data.path().join("fake-ukai-vm");
+    let ws_b_canon = std::fs::canonicalize(ws_b.path()).unwrap();
+    let status_json = serde_json::to_string(&protocol::FromControl::Status {
+        schema: protocol::SCHEMA_CONTROL.into(),
+        boot_id: "vm-recycled".into(),
+        warm: true,
+        ready: true,
+        attempt_live: false,
+        kernel: Some("6.14.0".into()),
+        disk_sha256: "d".repeat(64),
+        helper_sha256: "h".repeat(64),
+        custodian_sha256: "c".repeat(64),
+        seed_sha256: "s".repeat(64),
+        vsock_port: 1024,
+        idle_seconds: 600,
+        live_workspace: Some(ws_b_canon.display().to_string()),
+        live_workspace_facts: None,
+        live_workspace_read_only: true,
+        guest_nat: false,
+        host_proxy_ready: true,
+    })
+    .unwrap();
+    let py = format!(
+        "#!/opt/homebrew/bin/python3\nimport os, socket, sys\nsock = {sock:?}\nargs = sys.argv[1:]\nassert '--share-ro' in args, args\ns = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\ns.bind(sock)\ns.listen(4)\nwhile True:\n    c, _ = s.accept()\n    data = c.recv(4096)\n    if data:\n        c.sendall(({reply:?} + '\\n').encode())\n        c.close()\n        break\n    c.close()\ns.close()\nos.unlink(sock)\n",
+        sock = socket.display().to_string(),
+        reply = status_json,
+    );
+    std::fs::write(&new_serve_script, py).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&new_serve_script, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let deadline = ContinuousDeadline::after(Duration::from_secs(10));
+    let boot_id = platform
+        .serve_with_options(ws_b.path(), true, true, false, true, deadline, || {
+            Ok(new_serve_script.clone())
+        })
+        .expect("idle serve recycled to new workspace and share_ro=true");
+    assert_eq!(boot_id, "vm-recycled");
+    old_serve.join().unwrap();
 }

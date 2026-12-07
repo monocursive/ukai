@@ -67,9 +67,14 @@ pub(super) fn refusal(plan: &PlanRequest) -> Option<(String, String)> {
             ));
         }
         let launch = launch(snapshot, program, false).map_err(|e| NotCarried::new("launch", e))?;
+        let carry = build_policy_carry(snapshot);
+        let attached = snapshot.terminal == Some(crate::policy::TerminalMode::Attached);
         let expected = resolve_side(
             snapshot,
-            &Side::Host,
+            &Side::Host {
+                carry: &carry,
+                attached,
+            },
             snapshot.roots.workspace.as_bytes(),
             Some(&launch),
             Some(program),

@@ -303,7 +303,7 @@ sha256 = "3258c99bd153e3b53697a4915fbed9f63414aa4aca172f4969931b46c5c025c7"
 file = "jail-doctor.schema.json"
 id = "urn:ukai:schema:jail-doctor:1"
 identifier = "ukai.jail.doctor/1"
-sha256 = "36313e279df4bd3c94935bfdf9baedc602a9cb1288f1ff14018b770e53a49748"
+sha256 = "c33581d48fdc6b817882e7d9d50bc831bcb72c224918918daf1ab711622dead7"
 
 # the canonical bytes, the policy and argv digest preimages and the private policy.json envelope
 [[frozen_artifact]]

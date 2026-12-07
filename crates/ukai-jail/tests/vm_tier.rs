@@ -579,6 +579,7 @@ fn an_attempt_session_frames_both_ways_against_the_stand_in() {
             allow_hosts: _,
             launch: _,
             native_program: None,
+            ..
         } = staged
         else {
             panic!("the host opened with {staged:?}");
@@ -606,6 +607,7 @@ fn an_attempt_session_frames_both_ways_against_the_stand_in() {
                 native_program: None,
                 secret_revocation: Some(protocol::SECRET_REVOCATION_CONTRACT.into()),
                 journal_export: Some(protocol::JOURNAL_EXPORT_CONTRACT.into()),
+                ..protocol::GuestContracts::default()
             }),
         });
         reply(&FromVm::Prepared {
@@ -628,6 +630,9 @@ fn an_attempt_session_frames_both_ways_against_the_stand_in() {
             }],
             allow_hosts: Vec::new(),
             launch: None,
+            policy: None,
+            pty: None,
+            host_proxy: None,
         })
         .expect("sends");
     let ready = connection.next_frame().expect("reads").expect("a frame");
@@ -705,10 +710,9 @@ impl Harness {
 #[test]
 #[cfg(target_os = "macos")]
 fn a_vm_run_the_guest_cannot_honour_refuses_at_probing_with_its_reason() {
-    for (args, lang, expected) in [
+    for (args, expected) in [
         (
             vec!["--profile", "none", "--lifetime", "kernel-bound"],
-            true,
             "--vm refuses --profile none",
         ),
         (
@@ -720,79 +724,45 @@ fn a_vm_run_the_guest_cannot_honour_refuses_at_probing_with_its_reason() {
                 "--limit",
                 "mem=1GiB",
             ],
-            true,
             "vm:build-profile-refuses-the-live-share",
         ),
+        // Host-absolute paths outside the workspace still refuse before any guest contact.
         (
-            vec!["--profile", "tool", "--deny-read", "private"],
-            true,
+            vec!["--profile", "tool", "--deny-read", "/etc/hosts"],
             "vm:not-carried:filesystem.deny_read",
         ),
+        (
+            vec!["--profile", "tool", "--limit", "wall=5s", "--ro", "/opt"],
+            "vm:not-carried:filesystem.read_only",
+        ),
+        // Walls beyond 24h (86400s) or sub-second refuse naming the remedy.
+        (
+            vec!["--profile", "tool", "--limit", "wall=25h"],
+            "vm:not-carried:limits.wall",
+        ),
+        (
+            vec!["--profile", "tool", "--limit", "wall=1500ms"],
+            "vm:not-carried:limits.wall",
+        ),
+        // Best-effort evidence and host scratch stay refused.
         (
             vec![
                 "--profile",
                 "tool",
                 "--limit",
-                "mem=256MiB",
-                "--limit",
                 "wall=5s",
+                "--evidence",
+                "best-effort",
             ],
-            true,
-            "vm:not-carried:limits.mem",
-        ),
-        // The tool baseline's default 30m wall exceeds the guest's 300s
-        // grammar: the refusal names the remedy.
-        (
-            vec!["--profile", "tool"],
-            true,
-            "vm:not-carried:limits.wall",
-        ),
-        // The host environment the guest does not have (no LANG here).
-        (
-            vec!["--profile", "tool", "--limit", "wall=5s"],
-            false,
-            "vm:not-carried:environment.bindings",
-        ),
-        // The review's probe (C1): every host gate used to pass.
-        (
-            vec![
-                "--profile",
-                "agent",
-                "--limit",
-                "wall=60s",
-                "--deny-read",
-                "secret",
-                "--limit",
-                "mem=256MiB",
-                "--limit",
-                "storage=1GiB",
-                "--limit",
-                "cpu=50",
-                "--limit",
-                "pids=8",
-            ],
-            true,
-            "vm:not-carried:filesystem.deny_read",
-        ),
-        (
-            vec!["--profile", "tool", "--limit", "wall=5s", "--ro", "docs"],
-            true,
-            "vm:not-carried:filesystem.read_only",
+            "vm:not-carried:observation.evidence",
         ),
     ] {
         let harness = Harness::new();
         harness.install_stand_in();
-        std::fs::write(harness.work.join("private"), b"must never be staged").unwrap();
-        std::fs::write(harness.work.join("secret"), b"must never be staged").unwrap();
-        std::fs::create_dir(harness.work.join("docs")).unwrap();
         let mut argv = vec!["run", "--vm", "--terminal", "detach"];
         argv.extend(args.clone());
         argv.extend(["--", "/bin/sh", "-c", "touch workload-ran"]);
-        let mut command = harness.command(&argv);
-        if !lang {
-            command.env_remove("LANG");
-        }
-        let output = command.output().expect("the binary runs");
+        let output = harness.command(&argv).output().expect("the binary runs");
         assert_eq!(output.status.code(), Some(125), "{args:?}: {output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!stderr.contains("birth identity"), "{stderr}");
@@ -807,9 +777,6 @@ fn a_vm_run_the_guest_cannot_honour_refuses_at_probing_with_its_reason() {
         }
         if expected == "vm:not-carried:limits.wall" {
             assert!(stderr.contains("--limit wall"), "{stderr}");
-        }
-        if expected == "vm:not-carried:environment.bindings" {
-            assert!(stderr.contains("LANG=C.UTF-8"), "{stderr}");
         }
         if expected.starts_with("vm:not-measured:") {
             assert!(
@@ -950,4 +917,98 @@ fn installation_discovery_uses_numeric_versions_end_to_end() {
     ]);
     assert_eq!(output.status.code(), Some(125), "{output:?}");
     assert!(!String::from_utf8_lossy(&output.stderr).contains("not `prepared`"));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn phase3_vm_status_reports_stopped_and_warm_json() {
+    let harness = Harness::new();
+    // 1. Stopped with no image installed
+    let out = harness.run(&["vm", "status", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["running"], false);
+    assert_eq!(json["installed"], false);
+
+    // 2. Stopped with an installed stand-in image
+    harness.install_stand_in();
+    let out = harness.run(&["vm", "status", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["running"], false);
+    assert_eq!(json["installed"], true);
+
+    // 3. Running against a scripted control socket
+    let sock = control::control_socket(&harness.data);
+    std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 512];
+        let _ = stream.read(&mut buf);
+        let reply = protocol::encode(&protocol::FromControl::Status {
+            schema: protocol::SCHEMA_CONTROL.into(),
+            boot_id: "vm-status-test".into(),
+            warm: true,
+            ready: true,
+            attempt_live: false,
+            kernel: Some("6.14.0".into()),
+            disk_sha256: "d".repeat(64),
+            helper_sha256: "h".repeat(64),
+            custodian_sha256: "c".repeat(64),
+            seed_sha256: "s".repeat(64),
+            vsock_port: 1024,
+            idle_seconds: 600,
+            live_workspace: Some("/tmp/ws".into()),
+            live_workspace_facts: None,
+            live_workspace_read_only: true,
+            guest_nat: false,
+            host_proxy_ready: true,
+        })
+        .unwrap();
+        stream.write_all(&reply).unwrap();
+    });
+    let out = harness.run(&["vm", "status", "--json"]);
+    server.join().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["running"], true);
+    assert_eq!(json["boot_id"], "vm-status-test");
+    assert_eq!(json["host_proxy_ready"], true);
+    assert_eq!(json["live_workspace_read_only"], true);
+    assert_eq!(json["guest_nat"], false);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn phase3_macos_auto_selects_warm_vm_without_flag_when_installed() {
+    let harness = Harness::new();
+    harness.install_stand_in();
+
+    // `run` WITHOUT `--vm` selects VmPlatform automatically when a prepared image is installed.
+    let out = harness.run(&[
+        "run",
+        "--profile",
+        "tool",
+        "--terminal",
+        "detach",
+        "--",
+        "/bin/true",
+    ]);
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("vm:not-measured:"),
+        "expected automatic VmPlatform selection without --vm, got: {stderr}"
+    );
+    assert!(!stderr.contains("unsupported_platform"), "{stderr}");
+
+    // `doctor` WITHOUT `--vm` also probes VmPlatform automatically when installed.
+    let doc = harness.run(&["doctor", "--profile", "tool", "--json"]);
+    assert_eq!(doc.status.code(), Some(125), "{doc:?}");
+    let report: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    assert_eq!(
+        report["platform"]["os"], "linux",
+        "doctor automatically targets the warm VM platform when installed: {report}"
+    );
 }

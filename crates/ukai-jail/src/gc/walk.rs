@@ -546,6 +546,27 @@ fn visit(
         entry.scratch = Some(format!("unknown: {why}"));
         incomplete.push(format!("{display} (scratch: {why})"));
     }
+    // Clean up orphaned `--isolate` overlay directories once the tree's end is
+    // verified: always remove `overlay/work` (kernel `0o000` work/work), and
+    // remove the entire `overlay/` tree if `overlay.json` was never finalized
+    // (crashed mid-run). Keep finalized pending `overlay/upper` for diff/apply.
+    let mut overlay_clean = true;
+    if !dry_run && decision.owner_dead() && gc_verified {
+        let overlay_dir = dir.root().join(crate::overlay::OVERLAY_DIR_NAME);
+        let manifest_path = dir.root().join(crate::overlay::OVERLAY_MANIFEST_NAME);
+        let work_dir = overlay_dir.join("work");
+        if std::fs::symlink_metadata(&overlay_dir).is_ok() {
+            let target = if std::fs::symlink_metadata(&manifest_path).is_ok() {
+                work_dir
+            } else {
+                overlay_dir
+            };
+            if let Err(err) = crate::overlay::remove_tree_safely(&target) {
+                overlay_clean = false;
+                incomplete.push(format!("{display} (overlay: {err})"));
+            }
+        }
+    }
     // J4 wave 3 (G4): nothing is left for any later pass: the owner is
     // dead, the cgroup settled, no scratch, temporary file, proxy directory
     // or vendor state remains, and nothing failed. Recorded last, so a crash
@@ -558,6 +579,7 @@ fn visit(
         && leftover.failure.is_none()
         && matches!(leftover.outcome, None | Some(TempFiles::Removed(_)))
         && resumed_settled
+        && overlay_clean
         && scratch.is_gone();
     if finished {
         match record(&dir, act("gc_finished"), &mut entry.recorded) {

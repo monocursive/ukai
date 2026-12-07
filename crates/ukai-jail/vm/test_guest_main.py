@@ -151,7 +151,11 @@ class BootTests(unittest.TestCase):
         self.assertEqual(session['kernel'], os.uname().release)
         self.assertEqual(session['guest_contracts'], {
             'secret_revocation': 'ukai.vm.secret-revocation/1',
-            'journal_export': 'ukai.vm.guest-journal/1'})
+            'journal_export': 'ukai.vm.guest-journal/1',
+            'host_vault_proxy': 'ukai.vm.host-vault-proxy/1',
+            'policy_carry': 'ukai.vm.policy-carry/1',
+            'pty': 'ukai.vm.pty/1',
+            'isolate': 'ukai.vm.isolate/1'})
 
     def test_a_mounted_share_is_live_stated_and_nosuid_nodev(self):
         guest = GuestHarness(self, share='mounts')

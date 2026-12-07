@@ -229,7 +229,7 @@ impl AttemptDir {
 
 /// The jail-owned names of an attempt directory (§7), which an existing
 /// attempt root must not already hold before this supervisor claims it.
-pub const JAIL_OWNED_NAMES: [&str; 9] = [
+pub const JAIL_OWNED_NAMES: [&str; 12] = [
     LOCK_NAME,
     STATE_NAME,
     POLICY_NAME,
@@ -239,6 +239,9 @@ pub const JAIL_OWNED_NAMES: [&str; 9] = [
     SCRATCH_NAME,
     PLACEHOLDERS_NAME,
     PROXY_DIR_NAME,
+    crate::overlay::OVERLAY_DIR_NAME,
+    crate::overlay::OVERLAY_MANIFEST_NAME,
+    crate::overlay::OVERLAY_PATCH_NAME,
 ];
 
 /// Refuses an attempt root that already holds any jail-owned artifact (§7:

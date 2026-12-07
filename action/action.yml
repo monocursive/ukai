@@ -133,6 +133,7 @@ runs:
         UKAI_ACTION_LAUNCH: ${{ inputs.launch }}
         UKAI_ACTION_PROFILE: ${{ inputs.profile }}
         UKAI_ACTION_CREDENTIALS: ${{ inputs.credentials }}
+        UKAI_ACTION_ISOLATE: ${{ inputs.isolate }}
       run: bash "$GITHUB_ACTION_PATH/scripts/doctor.sh"
     - id: run
       shell: bash

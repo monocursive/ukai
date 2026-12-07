@@ -132,6 +132,46 @@ lifetime claim. Whole-host sleep/wake, kernel failure, arbitrary guest compromis
 and nested execution in a macOS guest are not qualified. Native macOS acceptance
 clauses and the public Linux release gates remain unchanged.
 
+## Phase 3 warm microVM architecture (`dev`)
+
+On `dev`, `ukai-jail` on macOS automatically selects the warm microVM whenever
+a prepared VM installation is present under `~/.local/share/ukai-vm` (or
+`UKAI_VM_HOME`), without requiring `--vm` (`--vm` remains accepted as an
+explicit override; inspect or stop the warm service with `ukai-jail vm status`
+and `ukai-jail vm stop`):
+
+- **Host-side credential vault & egress proxy over vsock port `1025`:** When
+  the guest session advertises `ukai.vm.host-vault-proxy/1`, the macOS host
+  supervisor runs Ukai's Rust proxy and credential vault directly on macOS and
+  exposes only a private `0600` Unix socket to `ukai-vm`. `vz` accepts guest
+  connections on `VZVirtioSocketListener` port `1025` and relays bytes through
+  `ukai-vm` (`proxy-ingress.sock`) to the active attempt's host proxy. The
+  guest boots with **no `VZNATNetworkDeviceAttachment`** (no NIC / no IP route
+  to the outside world); raw secret bytes, OAuth refresh tokens, and the
+  ephemeral TLS CA private key never cross vsock or enter guest RAM/disk. Only
+  the public CA certificate PEM and `vault:<attempt>:<id>` placeholders cross
+  to the Linux guest's `ExternalProxyRelay`.
+- **Contract-gated full policy carry (`ukai.vm.policy-carry/1`):** Carries
+  walls up to 24 hours (`1..=86400s`), explicit resource ceilings (`pids`,
+  `mem`, `swap`, `storage`, `inodes`, `cpu`), contained environment variables
+  (`LANG`, `TERM`, `TZ`), workspace-relative `--deny-read` and `--ro`,
+  workspace-relative `cwd`, `--trace`/`--observe`, `[jail.commands]`, and
+  `root_only`/`existing_and_root` protection. Legacy 2026-11-15 guests without
+  these contracts fail closed before staging.
+- **Interactive PTY relay (`ukai.vm.pty/1`):** Host raw-mode guard + `SIGWINCH`
+  window resize relay (`ToVm::Stdin` / `ToVm::Resize`) connected to a guest
+  `os.openpty()` session (`setsid` + `TIOCSCTTY`, `ukai-jail --terminal auto`).
+- **Isolated CoW workspace (`ukai.vm.isolate/1`):** `ukai-vm serve --share-ro`
+  sets `UKAI_VM_SHARE_RO=1` so `vz` attaches the virtio-fs workspace share
+  read-only; the Linux guest mounts `overlayfs` on top and exports
+  `overlay.json`, `overlay.patch`, and regular files under `overlay/upper/`
+  back to the macOS attempt directory for native `ukai-jail diff`, `apply`, and
+  `discard`. Switching workspaces or toggling `--isolate` transparently
+  recycles an idle warm guest.
+- **Honest execution boundary:** Guest workloads execute as **Linux ARM64**
+  binaries inside the microVM — never macOS Mach-O binaries, Xcode, or Apple
+  SDKs.
+
 ## Packaged preview
 
 The current packager includes the **Rust `ukai-vm`** (`serve`, `stop`,

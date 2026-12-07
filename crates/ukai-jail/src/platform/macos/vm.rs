@@ -55,9 +55,11 @@ use crate::records::{
 use image::Install;
 
 pub mod control;
+pub mod host_proxy;
 pub mod image;
 mod native;
 pub mod protocol;
+mod pty;
 pub mod record;
 mod revocation;
 mod sampled;
@@ -130,6 +132,103 @@ pub fn stop_guest(data_dir: &Path, json: bool) -> Result<String, JailError> {
             ErrorStage::Reconciling,
             Remediation::InspectState,
             format!("vm stop: unexpected reply {other:?}"),
+        )),
+    }
+}
+
+/// `ukai-jail vm status [--json]`: reports the warm microVM's running state
+/// and installed image readiness. Exits 0 whether warm or stopped.
+///
+/// # Errors
+/// [`JailError`] when the control socket answered with a malformed or
+/// unexpected reply.
+pub fn status_guest(data_dir: &Path, json: bool) -> Result<String, JailError> {
+    let socket = control::control_socket(data_dir);
+    let installed = Install::discover().ok();
+    match control::control_round_trip(&socket, protocol::ToControl::Status) {
+        Err(control::ControlError::Absent) => {
+            if json {
+                Ok(serde_json::json!({
+                    "running": false,
+                    "installed": installed.is_some(),
+                    "install_root": installed.as_ref().map(|i| i.root.display().to_string()),
+                    "disk_sha256": installed.as_ref().map(|i| i.manifest.disk_sha256.clone()),
+                })
+                .to_string())
+            } else if let Some(install) = installed {
+                Ok(format!(
+                    "stopped (image installed at {}, disk {})",
+                    install.root.display(),
+                    &install.manifest.disk_sha256[..install.manifest.disk_sha256.len().min(12)]
+                ))
+            } else {
+                Ok("stopped (no VM image installed)".to_owned())
+            }
+        }
+        Err(control::ControlError::Failed(error)) => Err(JailError::new(
+            ErrorCode::BackendUnavailable,
+            ErrorStage::Reconciling,
+            Remediation::Retry,
+            format!("vm status: {error}"),
+        )),
+        Ok(protocol::FromControl::Status {
+            boot_id,
+            warm,
+            ready,
+            attempt_live,
+            kernel,
+            disk_sha256,
+            idle_seconds,
+            live_workspace,
+            guest_nat,
+            live_workspace_read_only,
+            host_proxy_ready,
+            ..
+        }) => {
+            if json {
+                Ok(serde_json::json!({
+                    "running": true,
+                    "warm": warm,
+                    "ready": ready,
+                    "attempt_live": attempt_live,
+                    "boot_id": boot_id,
+                    "kernel": kernel,
+                    "disk_sha256": disk_sha256,
+                    "idle_seconds": idle_seconds,
+                    "live_workspace": live_workspace,
+                    "live_workspace_read_only": live_workspace_read_only,
+                    "host_proxy_ready": host_proxy_ready,
+                    "guest_nat": guest_nat,
+                })
+                .to_string())
+            } else {
+                let state = if attempt_live {
+                    "running (attempt live)"
+                } else if ready {
+                    "warm (ready)"
+                } else {
+                    "booting"
+                };
+                let ws = live_workspace.as_deref().unwrap_or("staged");
+                let ws_mode = if live_workspace_read_only { "ro" } else { "rw" };
+                let net = if host_proxy_ready && !guest_nat {
+                    "host-proxy (no guest NIC)"
+                } else if guest_nat {
+                    "guest-nat"
+                } else {
+                    "offline"
+                };
+                Ok(format!(
+                    "{state} boot={boot_id} kernel={} workspace={ws} ({ws_mode}) network={net} idle={idle_seconds}s",
+                    kernel.as_deref().unwrap_or("pending"),
+                ))
+            }
+        }
+        Ok(other) => Err(JailError::new(
+            ErrorCode::InternalError,
+            ErrorStage::Reconciling,
+            Remediation::InspectState,
+            format!("vm status: unexpected reply {other:?}"),
         )),
     }
 }
@@ -259,11 +358,36 @@ impl VmPlatform {
         guest_nat: bool,
         deadline: ContinuousDeadline,
     ) -> Result<String, JailError> {
-        self.serve_with(workspace, guest_nat, deadline, || self.serve_binary())
+        self.ensure_serving_for(workspace, false, guest_nat, guest_nat, deadline)
+    }
+
+    /// Ensures a warm `ukai-vm serve` is running for `workspace`, share mode
+    /// (`share_ro` for `--isolate`), and network mode. If an idle serve with
+    /// the same verified image is currently attached to a different workspace
+    /// or share mode, it is stopped and transparently respawned for this run.
+    pub(crate) fn ensure_serving_for(
+        &self,
+        workspace: &Path,
+        share_ro: bool,
+        require_network: bool,
+        spawn_guest_nat: bool,
+        deadline: ContinuousDeadline,
+    ) -> Result<String, JailError> {
+        self.serve_with_options(
+            workspace,
+            share_ro,
+            require_network,
+            spawn_guest_nat,
+            true,
+            deadline,
+            || self.serve_binary(),
+        )
     }
 
     /// [`VmPlatform::ensure_serving`] with the program to spawn found by
-    /// `program`, which runs only when no serve answers yet.
+    /// `program`, which runs only when no serve answers yet (no auto-recycle,
+    /// preserving strict H4 race checks).
+    #[cfg(test)]
     fn serve_with(
         &self,
         workspace: &Path,
@@ -271,15 +395,112 @@ impl VmPlatform {
         deadline: ContinuousDeadline,
         program: impl FnOnce() -> Result<PathBuf, JailError>,
     ) -> Result<String, JailError> {
+        self.serve_with_options(
+            workspace, false, guest_nat, guest_nat, false, deadline, program,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn serve_with_options(
+        &self,
+        workspace: &Path,
+        share_ro: bool,
+        require_network: bool,
+        spawn_guest_nat: bool,
+        auto_recycle: bool,
+        deadline: ContinuousDeadline,
+        program: impl FnOnce() -> Result<PathBuf, JailError>,
+    ) -> Result<String, JailError> {
         let socket = self.control_socket();
-        if !control::is_listening(&socket) {
-            self.spawn_serve(&program()?, workspace, guest_nat, deadline)?;
+        if control::is_listening(&socket) {
+            let budget = control::CONTROL_TIMEOUT.min(deadline.remaining());
+            if budget.is_zero() {
+                return Err(refused(
+                    "--vm: the attempt's preparation budget was spent before the serve's status \
+                     could be read",
+                ));
+            }
+            let status =
+                control::control_round_trip_within(&socket, protocol::ToControl::Status, budget)
+                    .map_err(transport)?;
+            if auto_recycle
+                && let protocol::FromControl::Status {
+                    attempt_live: false,
+                    disk_sha256,
+                    helper_sha256,
+                    custodian_sha256,
+                    seed_sha256,
+                    live_workspace,
+                    live_workspace_read_only,
+                    guest_nat: nat,
+                    host_proxy_ready,
+                    ..
+                } = &status
+            {
+                let same_image = *disk_sha256 == self.install.manifest.disk_sha256
+                    && *helper_sha256 == self.install.manifest.helper_sha256
+                    && *custodian_sha256 == self.install.manifest.custodian_sha256
+                    && *seed_sha256 == self.install.manifest.seed_sha256;
+                let wanted = std::fs::canonicalize(workspace)
+                    .map(|p| p.display().to_string())
+                    .ok();
+                let running = live_workspace.as_deref().map(|live| {
+                    std::fs::canonicalize(live)
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|_| live.to_owned())
+                });
+                let needs_workspace_switch = wanted.is_some() && running != wanted;
+                let needs_ro_switch = share_ro != *live_workspace_read_only;
+                let needs_net_switch = require_network && !nat && !host_proxy_ready;
+                if same_image && (needs_workspace_switch || needs_ro_switch || needs_net_switch) {
+                    let stop_budget = Duration::from_secs(5).min(deadline.remaining());
+                    if matches!(
+                        control::control_round_trip_within(
+                            &socket,
+                            protocol::ToControl::Stop,
+                            stop_budget,
+                        ),
+                        Ok(protocol::FromControl::Stopping { .. })
+                    ) {
+                        let stop_wait = Instant::now() + stop_budget;
+                        while control::is_listening(&socket) && Instant::now() < stop_wait {
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        if !control::is_listening(&socket) {
+                            self.spawn_serve(
+                                &program()?,
+                                workspace,
+                                share_ro,
+                                spawn_guest_nat,
+                                deadline,
+                            )?;
+                            return check_serving(
+                                &socket,
+                                &self.install.manifest,
+                                workspace,
+                                share_ro,
+                                require_network,
+                                deadline,
+                            );
+                        }
+                    }
+                }
+            }
+            return verify_status(
+                &status,
+                &self.install.manifest,
+                workspace,
+                share_ro,
+                require_network,
+            );
         }
+        self.spawn_serve(&program()?, workspace, share_ro, spawn_guest_nat, deadline)?;
         check_serving(
             &socket,
             &self.install.manifest,
             workspace,
-            guest_nat,
+            share_ro,
+            require_network,
             deadline,
         )
     }
@@ -290,6 +511,7 @@ impl VmPlatform {
         &self,
         program: &Path,
         workspace: &Path,
+        share_ro: bool,
         guest_nat: bool,
         deadline: ContinuousDeadline,
     ) -> Result<(), JailError> {
@@ -303,6 +525,9 @@ impl VmPlatform {
         let (stderr_path, stderr) = private_stderr(&runtime)?;
         let mut command = std::process::Command::new(program);
         command.arg("serve").arg("--live-workspace").arg(workspace);
+        if share_ro {
+            command.arg("--share-ro");
+        }
         if guest_nat {
             command.arg("--guest-nat");
         }
@@ -375,6 +600,7 @@ fn check_serving(
     socket: &Path,
     manifest: &image::ImageManifest,
     workspace: &Path,
+    share_ro: bool,
     guest_nat: bool,
     deadline: ContinuousDeadline,
 ) -> Result<String, JailError> {
@@ -387,6 +613,16 @@ fn check_serving(
     }
     let status = control::control_round_trip_within(socket, protocol::ToControl::Status, budget)
         .map_err(transport)?;
+    verify_status(&status, manifest, workspace, share_ro, guest_nat)
+}
+
+fn verify_status(
+    status: &protocol::FromControl,
+    manifest: &image::ImageManifest,
+    workspace: &Path,
+    share_ro: bool,
+    guest_nat: bool,
+) -> Result<String, JailError> {
     let protocol::FromControl::Status {
         boot_id,
         disk_sha256,
@@ -396,8 +632,10 @@ fn check_serving(
         vsock_port,
         live_workspace,
         guest_nat: nat,
+        live_workspace_read_only,
+        host_proxy_ready,
         ..
-    } = &status
+    } = status
     else {
         return Err(refused(format!(
             "--vm: the serving ukai-vm answered `status` with {status:?}"
@@ -415,10 +653,22 @@ fn check_serving(
              installation; stop it with `ukai-vm stop` and rerun",
         ));
     }
-    if guest_nat && !nat {
+    if guest_nat && !nat && !host_proxy_ready {
         return Err(refused(
-            "--vm: the running guest was booted without its NAT adapter, so a proxied \
-             policy cannot reach the network; stop it with `ukai-vm stop` and rerun",
+            "--vm: the running guest was booted without its NAT adapter or host proxy, so a \
+             proxied policy cannot reach the network; stop it with `ukai-vm stop` and rerun",
+        ));
+    }
+    if share_ro && !live_workspace_read_only {
+        return Err(refused(
+            "--vm: --isolate requires a read-only workspace share, but the running guest has a \
+             writable share; stop it with `ukai-jail vm stop` and rerun",
+        ));
+    }
+    if !share_ro && *live_workspace_read_only {
+        return Err(refused(
+            "--vm: this in-place run needs a writable workspace share, but the running guest \
+             was booted read-only for --isolate; stop it with `ukai-jail vm stop` and rerun",
         ));
     }
     let live = live_workspace.as_deref().ok_or_else(|| {
@@ -855,6 +1105,17 @@ const NATIVE_PROGRAM_ADMISSION: NativeProgramAdmission = NativeProgramAdmission 
     executable_sha256: "2e2496c9a8065df93acb0fca2d341f59a6b8777649b2e025ab8c9bcd5eef61f3",
 };
 
+fn is_legacy_measured_image(manifest: &image::ImageManifest) -> bool {
+    matches!(
+        (manifest.disk_sha256.as_str(), manifest.seed_sha256.as_str()),
+        (GUEST_MEASURED_DISK_SHA256, GUEST_MEASURED_SEED_SHA256)
+            | (
+                NATIVE_GUEST_MEASURED_DISK_SHA256,
+                NATIVE_GUEST_MEASURED_SEED_SHA256
+            )
+    )
+}
+
 fn guest_measurements(manifest: &image::ImageManifest) -> &'static [GuestMeasurement] {
     match (manifest.disk_sha256.as_str(), manifest.seed_sha256.as_str()) {
         (GUEST_MEASURED_DISK_SHA256, GUEST_MEASURED_SEED_SHA256) => GUEST_MEASUREMENTS,
@@ -933,6 +1194,7 @@ fn probe_rows(
 struct VmExecution {
     attempt_dir: PathBuf,
     attempt_id: String,
+    workspace: PathBuf,
     connection: control::AttemptConnection,
     sockets: (PathBuf, PathBuf),
     boot_id: String,
@@ -950,7 +1212,14 @@ struct VmExecution {
     /// compared with it after the run.
     guest_policy_digest: String,
     /// Captured before transport; replacements never become a new lease.
-    vault_lease: revocation::Sources,
+    /// `None` when the host proxy/vault handles credentials directly on macOS.
+    vault_lease: Option<revocation::Sources>,
+    /// Host-side proxy and optional credential vault over vsock port 1025.
+    host_proxy: Option<host_proxy::HostProxy>,
+    /// Interactive PTY dimensions when the run attaches to the operator's terminal.
+    pty: Option<protocol::PtySpec>,
+    /// True when the run uses `--isolate` (CoW overlay exported back from guest).
+    isolated: bool,
     native_program: Option<protocol::GuestLaunchIntent>,
     native_binding: Option<protocol::NativeProgramBinding>,
     stdout: std::fs::File,
@@ -963,23 +1232,23 @@ impl VmExecution {
     fn prepare(
         platform: &VmPlatform,
         plan: PreparedPlan,
-        _sinks: Sinks,
+        sinks: Sinks,
         stdin: Option<&'static str>,
     ) -> Result<Self, JailError> {
         // Everything that can refuse without the guest refuses first, before
         // any connection or boot (decisions D1, D3): the carry rule, the
-        // standard input no guest reads, the vault hand-off, the policy the
-        // guest jail must resolve, then the share's containment preflight,
-        // which is a host-side fact (measured 2026-11-02: symlinks stay
-        // guest-side, but a pre-existing hardlink writes through and a
-        // case-folding volume bypasses every guest denial).
+        // standard input no non-PTY guest reads, the vault hand-off, then the
+        // share's containment preflight, which is a host-side fact (measured
+        // 2026-11-02: symlinks stay guest-side, but a pre-existing hardlink
+        // writes through and a case-folding volume bypasses every guest denial).
         let snapshot = &plan.request.snapshot;
         if plan.request.guest_program.is_some() {
             platform.validate_guest_plan(&plan.request)?;
         } else {
             validate_policy(snapshot)?;
         }
-        if let Some(kind) = stdin {
+        let attached = snapshot.terminal == Some(crate::policy::TerminalMode::Attached);
+        if !attached && let Some(kind) = stdin {
             return Err(JailError::new(
                 ErrorCode::InvalidConfig,
                 ErrorStage::Preparing,
@@ -993,39 +1262,157 @@ impl VmExecution {
         }
         let wall = guest_wall(snapshot)?;
         let profile = snapshot.profile.as_str().to_owned();
-        let vault = if plan.request.guest_program.is_some() {
-            native::vault(&plan)?
+        let isolated = snapshot.filesystem.workspace_mode == crate::policy::WorkspaceMode::Isolated;
+        let has_refresh = snapshot.launch.as_ref().is_some_and(|l| {
+            l.credentials
+                .iter()
+                .any(|c| c.vault.as_ref().is_some_and(|v| v.refresh.is_some()))
+        });
+        let host_secrets = if plan.request.guest_program.is_none() {
+            Some(host_vault_secrets(&plan)?)
         } else {
-            vault_launch(&plan)?
+            None
         };
-        let mut vault_lease = crate::vault::lifecycle::Lease::default();
+        let legacy_vault = if plan.request.guest_program.is_some() {
+            Some(native::vault(&plan)?)
+        } else if !has_refresh {
+            Some(vault_launch(&plan)?)
+        } else {
+            None
+        };
+        let mut local_vault_lease = crate::vault::lifecycle::Lease::default();
         if let Some(launch) = &plan.launch {
             for secret in &launch.vault {
-                vault_lease.extend(secret.staged_source_lease().map_err(|_| {
+                local_vault_lease.extend(secret.staged_source_lease().map_err(|_| {
                     refused("--vm: the staged credential source changed before transport")
                 })?);
             }
         }
-        let vault_lease = if let Some(handoff) = &plan.guest_launch {
+        let raw_vault_lease = if let Some(handoff) = &plan.guest_launch {
             revocation::Sources::Guest(crate::vault::transport::SourceLease(
                 handoff.sources.clone(),
             ))
         } else {
-            revocation::Sources::Local(vault_lease)
+            revocation::Sources::Local(local_vault_lease)
         };
+        let network = image::GuestNetwork::requested(
+            snapshot.network.mode.as_str(),
+            snapshot.network.allow.iter().cloned(),
+            snapshot.network.tls_only.iter().cloned(),
+        );
+        let share_facts = share::preflight(&plan.workspace).map_err(refused)?;
+        let proxied = snapshot.network.mode == crate::network::NetworkMode::Proxy;
+        let spawn_guest_nat = proxied
+            && (plan.request.guest_program.is_some()
+                || is_legacy_measured_image(&platform.install.manifest));
+        let serving = platform.ensure_serving_for(
+            &plan.workspace,
+            isolated,
+            proxied,
+            spawn_guest_nat,
+            plan.prepare_deadline,
+        )?;
+        let socket = control::attempt_socket(&platform.data_dir);
+        let mut connection = control::AttemptConnection::connect(&socket).map_err(transport)?;
+        let ready = expect_ready(&mut connection, plan.prepare_deadline)?;
+        verify_ready(&ready, &platform.install.manifest)?;
+        // Decision D4: the attempt connection must come from the serve whose
+        // status was checked (its live share, its network mode): a serve
+        // replaced in between (idle exit, stop, another run's spawn for
+        // another tree) answers with another boot.
+        if ready.boot_id != serving {
+            return Err(refused(format!(
+                "--vm: the attempt socket answered from boot {}, not boot {serving}, whose \
+                 status this run checked: another serve replaced it; rerun",
+                crate::records::escape_control(&ready.boot_id)
+            )));
+        }
+
+        let contracts = ready.guest_contracts.as_ref();
+        let supports_policy =
+            contracts.is_some_and(protocol::GuestContracts::supports_policy_carry);
+        let supports_host_proxy =
+            contracts.is_some_and(protocol::GuestContracts::supports_host_vault_proxy);
+        let supports_pty = contracts.is_some_and(protocol::GuestContracts::supports_pty);
+        let supports_isolate = contracts.is_some_and(protocol::GuestContracts::supports_isolate);
+
+        if isolated && (!supports_isolate || !supports_policy) {
+            return Err(refused(
+                "--vm: `--isolate` requires a guest supporting policy_carry and isolate contracts; \
+                 upgrade the guest image",
+            ));
+        }
+        if attached && (!supports_pty || !supports_policy) {
+            return Err(refused(
+                "--vm: interactive PTY requires a guest supporting policy_carry and pty contracts; \
+                 run with `--terminal detach` or upgrade the guest image",
+            ));
+        }
+        if plan.request.guest_program.is_none()
+            && !supports_policy
+            && let Err(detail) = legacy_carry_compatible(snapshot, wall)
+        {
+            return Err(refused(format!(
+                "--vm: current guest Session lacks policy_carry contract ({detail}); \
+                 upgrade the guest image or restrict policy to the legacy 300s/fixed-limit shape"
+            )));
+        }
+
+        let use_host_proxy = proxied && plan.request.guest_program.is_none() && supports_host_proxy;
+        if has_refresh && !use_host_proxy {
+            return Err(refused(
+                "--vm: vault credential refresh requires a guest supporting host_vault_proxy; \
+                 no credential was sent",
+            ));
+        }
+
+        let policy_carry = (plan.request.guest_program.is_none() && supports_policy)
+            .then(|| build_policy_carry(snapshot));
+        let pty_spec = attached.then(|| pty::window_size(libc::STDIN_FILENO));
+
+        let (host_proxy, host_proxy_spec, vault_for_wire, vault_lease) = if use_host_proxy {
+            let secrets = host_secrets.unwrap_or_default();
+            let hp = host_proxy::HostProxy::start(
+                &plan.attempt_id,
+                &plan.attempt_dir,
+                &snapshot.network,
+                secrets,
+                sinks.trace,
+            )?;
+            let spec = hp.wire_spec();
+            (Some(hp), Some(spec), VaultLaunch::default(), None)
+        } else {
+            let vault = legacy_vault.ok_or_else(|| {
+                refused("--vm: credential policy requires host_vault_proxy; no credential was sent")
+            })?;
+            (None, None, vault, Some(raw_vault_lease))
+        };
+
         let guest_policy_digest = if plan.request.guest_program.is_some() {
             resolve_side(
                 snapshot,
-                &Side::Guest { wall },
+                &Side::GuestLegacy { wall },
                 GUEST_SHARE_MOUNT.as_bytes(),
-                vault.parsed.as_ref(),
+                vault_for_wire.parsed.as_ref(),
                 plan.request.guest_program.as_ref(),
+            )
+        } else if let Some(carry) = &policy_carry {
+            resolve_side(
+                snapshot,
+                &Side::GuestCarried {
+                    wall,
+                    carry,
+                    attached,
+                },
+                GUEST_SHARE_MOUNT.as_bytes(),
+                vault_for_wire.parsed.as_ref(),
+                None,
             )
         } else {
             guest_snapshot(
                 snapshot,
                 wall,
-                vault.parsed.as_ref(),
+                vault_for_wire.parsed.as_ref(),
                 GUEST_SHARE_MOUNT.as_bytes(),
             )
         }
@@ -1035,6 +1422,7 @@ impl VmExecution {
                 "--vm: the policy the guest jail resolves cannot be derived: {error}"
             ))
         })?;
+
         let native_program = plan
             .request
             .guest_program
@@ -1048,37 +1436,18 @@ impl VmExecution {
         let allow_hosts = if plan.request.guest_program.is_some() {
             native::additional_hosts(
                 snapshot,
-                vault.parsed.as_ref().expect("native launch validated"),
+                vault_for_wire
+                    .parsed
+                    .as_ref()
+                    .expect("native launch validated"),
             )
         } else {
             guest_allow_hosts(&snapshot.network)
         };
-        let network = image::GuestNetwork::requested(
-            snapshot.network.mode.as_str(),
-            snapshot.network.allow.iter().cloned(),
-            snapshot.network.tls_only.iter().cloned(),
-        );
-        let share_facts = share::preflight(&plan.workspace).map_err(refused)?;
-        let proxied = snapshot.network.mode == crate::network::NetworkMode::Proxy;
-        let serving = platform.ensure_serving(&plan.workspace, proxied, plan.prepare_deadline)?;
-        let socket = control::attempt_socket(&platform.data_dir);
-        let mut connection = control::AttemptConnection::connect(&socket).map_err(transport)?;
-        let ready = expect_ready(&mut connection, plan.prepare_deadline)?;
-        verify_ready(&ready, &platform.install.manifest)?;
-        // Decision D4: the attempt connection must come from the serve whose
-        // status was checked (its live share, its NAT): a serve replaced in
-        // between (idle exit, stop, another run's spawn for another tree)
-        // answers with another boot.
-        if ready.boot_id != serving {
-            return Err(refused(format!(
-                "--vm: the attempt socket answered from boot {}, not boot {serving}, whose \
-                 status this run checked: another serve replaced it; rerun",
-                crate::records::escape_control(&ready.boot_id)
-            )));
-        }
+
         if let Some(intent) = &native_program
             && (ready.guest_program_catalog_sha256.as_deref() != Some(&intent.catalog_sha256)
-                || !ready.guest_contracts.as_ref().is_some_and(|contracts| {
+                || !contracts.is_some_and(|contracts| {
                     contracts.native_program.as_deref() == Some(protocol::NATIVE_PROGRAM_CONTRACT)
                         && contracts.sampled_exposure.as_deref()
                             == Some(protocol::SAMPLED_EXPOSURE_CONTRACT)
@@ -1088,17 +1457,14 @@ impl VmExecution {
                 "--vm: current guest Session lacks the exact catalog/native launch contract; no credential was sent",
             ));
         }
-        if !vault.secrets.is_empty()
-            && !ready
-                .guest_contracts
-                .as_ref()
-                .is_some_and(protocol::GuestContracts::supports_credentials)
+        if !vault_for_wire.secrets.is_empty()
+            && !contracts.is_some_and(protocol::GuestContracts::supports_credentials)
         {
             return Err(refused(
                 "--vm: this guest did not declare the required credential revocation and journal export contracts; no credential was sent",
             ));
         }
-        let expected_sources: Vec<(String, String)> = vault
+        let expected_sources: Vec<(String, String)> = vault_for_wire
             .parsed
             .iter()
             .flat_map(|launch| &launch.credentials)
@@ -1113,12 +1479,17 @@ impl VmExecution {
                 .iter()
                 .map(|argument| protocol::encode_data(argument))
                 .collect(),
-            secrets: vault.secrets,
+            secrets: vault_for_wire.secrets,
             allow_hosts,
-            launch: vault.declaration,
+            launch: vault_for_wire.declaration,
             native_program: native_program.clone(),
+            policy: policy_carry,
+            pty: pty_spec,
+            host_proxy: host_proxy_spec,
         };
-        if vault_lease.check().is_err() {
+        if let Some(lease) = &vault_lease
+            && lease.check().is_err()
+        {
             return Err(refused(
                 "--vm: the staged credential source changed before transport",
             ));
@@ -1160,6 +1531,7 @@ impl VmExecution {
         Ok(VmExecution {
             attempt_dir: plan.attempt_dir,
             attempt_id: plan.attempt_id,
+            workspace: plan.workspace,
             connection,
             sockets: (
                 control::control_socket(&platform.data_dir),
@@ -1193,6 +1565,9 @@ impl VmExecution {
             network,
             guest_policy_digest,
             vault_lease,
+            host_proxy,
+            pty: pty_spec,
+            isolated,
             native_program,
             native_binding,
             stdout,
@@ -1322,26 +1697,28 @@ fn carried(
 pub fn not_carried_hint(field: &str) -> Option<&'static str> {
     Some(match field {
         "limits.wall" => {
-            "the guest takes an explicit whole-second wall of 1 to 300 seconds \
+            "the guest takes an explicit whole-second wall of 1 to 86400 seconds \
              (`--limit wall=<seconds>s`)"
         }
-        "limits.pids" | "limits.mem" | "limits.swap" => {
-            "the guest applies pids=64, mem=512MiB and swap=0: a required ceiling must equal \
-             that value, and a preferred one may not be stricter"
-        }
-        "limits.storage" | "limits.inodes" | "limits.cpu" => {
-            "the guest jail applies no such ceiling"
+        "limits.pids" | "limits.mem" | "limits.swap" | "limits.storage" | "limits.inodes"
+        | "limits.cpu" => {
+            "set an explicit ceiling with `--limit <key>=<value>` or use the profile baseline"
         }
         "environment.bindings" => {
-            "the guest jail's environment admits LANG=C.UTF-8 only (unset TERM and TZ, set \
-             LANG=C.UTF-8) and carries no launch-profile environment"
+            "the guest jail admits contained environment variables (LANG, TERM, TZ) only and \
+             carries no extra launch-profile environment bindings"
         }
         "terminal" => "run with `--terminal detach`",
+        "lifetime_boundary" => {
+            "the guest's wall is a deadline, not a kernel-bound owner-loss lifetime"
+        }
         _ if field.starts_with("filesystem.") => {
-            "the guest jail applies the profile's baseline filesystem rules only"
+            "the guest jail carries workspace-relative --deny-read / --ro / --isolate and \
+             root_only / existing_and_root protection; host paths outside the workspace stay refused"
         }
         _ if field.starts_with("launch.") => {
-            "only vault credentials cross to the guest, without executable bindings or refresh"
+            "only vault credentials cross to the host/guest vault, without staged files or \
+             host executable bindings"
         }
         _ => return None,
     })
@@ -1354,23 +1731,214 @@ fn policy_refusal(snapshot: &PolicySnapshot) -> Option<(String, String)> {
     match snapshot.profile {
         ProfileName::Tool | ProfileName::Agent => {}
         ProfileName::Build => {
-            return Some((
-                "vm:build-profile-refuses-the-live-share".to_owned(),
-                "--vm: the build profile treats the workspace as a disposable copy with no \
-                 protected segments, and a live share is the operator's real directory \
-                 (measured: the operator's .git was writable through it); use --profile tool"
-                    .to_owned(),
-            ));
+            if snapshot.filesystem.workspace_mode != crate::policy::WorkspaceMode::Isolated {
+                return Some((
+                    "vm:build-profile-refuses-the-live-share".to_owned(),
+                    "--vm: the build profile treats the workspace as a disposable copy with no \
+                     protected segments, and a live share is the operator's real directory \
+                     (measured: the operator's .git was writable through it); use --isolate --rw . \
+                     or --profile tool"
+                        .to_owned(),
+                ));
+            }
         }
         ProfileName::None => {
             return Some((
                 "vm:profile-unsupported:tool-and-agent-only".to_owned(),
-                "--vm: profile none is unsupported; the guest jail takes `tool` or `agent`"
+                "--vm: profile none is unsupported; the guest jail takes `tool`, `agent`, or \
+                 isolated `build`"
                     .to_owned(),
             ));
         }
     }
     not_carried(snapshot).map(|refusal| (refusal.reason(), refusal.message()))
+}
+
+/// Validates a clean workspace-relative POSIX path with no traversal or NUL.
+fn clean_relative(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\0')
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// Extracts a clean workspace-relative UTF-8 subpath from a `PathRef`.
+fn workspace_relative(path: &crate::policy::PathRef) -> Option<String> {
+    if path.root != crate::policy::RootToken::Workspace {
+        return None;
+    }
+    match &path.path {
+        crate::records::NativeString::Text(rel) if clean_relative(rel) => Some(rel.clone()),
+        _ => None,
+    }
+}
+
+/// Admitted contained environment variables (`LANG`, `TERM`, `TZ`) present on
+/// `snapshot` with valid UTF-8 values.
+fn carried_env_bindings(snapshot: &PolicySnapshot) -> Vec<(String, String)> {
+    snapshot
+        .environment
+        .bindings
+        .iter()
+        .filter_map(|binding| {
+            if !crate::profiles::CONTAINED_ENVIRONMENT_NAMES.contains(&binding.name.as_str()) {
+                return None;
+            }
+            match &binding.value {
+                crate::policy::EnvValue::Native(crate::records::NativeString::Text(val))
+                    if !val.contains('\0') =>
+                {
+                    Some((binding.name.clone(), val.clone()))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Non-baseline resource ceilings besides `wall` carried to an upgraded guest
+/// via `PolicyCarry.limits` (each becomes `--limit <key>=<value>` on the guest).
+fn carried_required_limits(snapshot: &PolicySnapshot) -> Vec<protocol::GuestLimitArg> {
+    let baseline = crate::profiles::baseline(snapshot.profile, snapshot.platform, &|_| None).limits;
+    let mut out = Vec::new();
+    for (key, ceiling) in [
+        (LimitKey::Pids, &snapshot.limits.pids),
+        (LimitKey::Mem, &snapshot.limits.mem),
+        (LimitKey::Swap, &snapshot.limits.swap),
+        (LimitKey::Storage, &snapshot.limits.storage),
+        (LimitKey::Inodes, &snapshot.limits.inodes),
+        (LimitKey::Cpu, &snapshot.limits.cpu),
+    ] {
+        let Some(ceiling) = ceiling else { continue };
+        let Ok(parsed) = crate::config::parse_limit_value("limit", key, &ceiling.value) else {
+            continue;
+        };
+        if !ceiling.required
+            && baseline
+                .get(key)
+                .as_ref()
+                .is_some_and(|b| !b.required && b.value == parsed)
+        {
+            continue;
+        }
+        out.push(protocol::GuestLimitArg {
+            key: key.as_str().to_owned(),
+            value: ceiling.value.clone(),
+            required: ceiling.required,
+        });
+    }
+    out
+}
+
+/// Builds the [`protocol::PolicyCarry`] payload for an upgraded Phase 3 guest
+/// from `snapshot`.
+fn build_policy_carry(snapshot: &PolicySnapshot) -> protocol::PolicyCarry {
+    let cwd = match &snapshot.roots.cwd {
+        crate::records::NativeString::Text(rel) if clean_relative(rel) => Some(rel.clone()),
+        _ => None,
+    };
+    let deny_read: Vec<String> = snapshot
+        .filesystem
+        .deny_read
+        .iter()
+        .filter_map(workspace_relative)
+        .collect();
+    let read_only: Vec<String> = snapshot
+        .filesystem
+        .read_only
+        .iter()
+        .filter_map(workspace_relative)
+        .collect();
+    let baseline_cov = crate::profiles::baseline(snapshot.profile, snapshot.platform, &|_| None)
+        .protected_coverage;
+    let protected_coverage = (snapshot.filesystem.protected_coverage != baseline_cov
+        && matches!(
+            snapshot.filesystem.protected_coverage,
+            crate::policy::ProtectedCoverage::RootOnly
+                | crate::policy::ProtectedCoverage::ExistingAndRoot
+        ))
+    .then(|| snapshot.filesystem.protected_coverage.as_str().to_owned());
+    let commands =
+        (!snapshot.commands.is_empty() && snapshot.commands.compile().is_ok()).then(|| {
+            protocol::GuestCommands {
+                deny: snapshot.commands.deny.clone(),
+                forbid: snapshot.commands.forbid.clone(),
+            }
+        });
+    protocol::PolicyCarry {
+        observe: Some(
+            match snapshot.observation.mode {
+                crate::records::ObserveMode::On => "on",
+                crate::records::ObserveMode::Off => "off",
+            }
+            .to_owned(),
+        ),
+        workspace_mode: (snapshot.filesystem.workspace_mode
+            != crate::policy::WorkspaceMode::InPlace)
+            .then(|| snapshot.filesystem.workspace_mode.as_str().to_owned()),
+        cwd,
+        deny_read,
+        read_only,
+        protected_coverage,
+        limits: carried_required_limits(snapshot),
+        env: carried_env_bindings(snapshot),
+        commands,
+        toolchains: Vec::new(),
+    }
+}
+
+/// Checks whether `snapshot` fits inside a legacy 2026-11-15 guest that does
+/// not declare `POLICY_CARRY_CONTRACT` (1..=300s wall, fixed limits,
+/// `LANG=C.UTF-8` only, no extra filesystem/command/observe/cwd/isolate/PTY
+/// overrides).
+fn legacy_carry_compatible(snapshot: &PolicySnapshot, wall: u32) -> Result<(), String> {
+    if wall > protocol::LEGACY_WALL_MAX {
+        return Err(format!(
+            "wall {wall}s exceeds legacy {}s limit",
+            protocol::LEGACY_WALL_MAX
+        ));
+    }
+    if snapshot.profile == ProfileName::Build {
+        return Err("isolated build requires policy_carry".to_owned());
+    }
+    if snapshot.terminal.is_some() {
+        return Err("attached terminal requires policy_carry and pty".to_owned());
+    }
+    if !snapshot.commands.is_empty() {
+        return Err("command rules require policy_carry".to_owned());
+    }
+    if snapshot.roots.cwd != crate::records::NativeString::Text(String::new()) {
+        return Err("non-root cwd requires policy_carry".to_owned());
+    }
+    if snapshot.filesystem.workspace_mode != crate::policy::WorkspaceMode::InPlace {
+        return Err("--isolate requires policy_carry and isolate".to_owned());
+    }
+    if !snapshot.filesystem.deny_read.is_empty() {
+        return Err("--deny-read requires policy_carry".to_owned());
+    }
+    if snapshot
+        .filesystem
+        .read_only
+        .iter()
+        .any(|p| workspace_relative(p).is_some())
+    {
+        return Err("workspace-relative --ro requires policy_carry".to_owned());
+    }
+    let baseline = crate::profiles::baseline(snapshot.profile, snapshot.platform, &|_| None);
+    if snapshot.filesystem.protected_coverage != baseline.protected_coverage {
+        return Err("custom protected_coverage requires policy_carry".to_owned());
+    }
+    if snapshot.observation.mode != baseline.observation.mode {
+        return Err("custom observation.mode requires policy_carry".to_owned());
+    }
+    let env = carried_env_bindings(snapshot);
+    let legacy_env = vec![("LANG".to_owned(), "C.UTF-8".to_owned())];
+    if env != legacy_env {
+        return Err("non-default LANG/TERM/TZ environment requires policy_carry".to_owned());
+    }
+    carried_limits_legacy(&snapshot.limits).map_err(|nc| format!("{}: {}", nc.field, nc.detail))
 }
 
 /// The first element of `snapshot` the guest jail would not apply as the
@@ -1394,18 +1962,23 @@ pub fn not_carried(snapshot: &PolicySnapshot) -> Option<NotCarried> {
 
 /// The snapshot the guest jail resolves from what `--vm` carries and
 /// nothing else: the profile's baseline on the guest platform with the
-/// guest's environment, the workspace the share mounts, the allow set as it
-/// is spelled on the wire, and the generated declaration of the vault
-/// credentials. Limits are compared separately ([`carried_limits`]), with
-/// the guest's fixed shape. Paths are the host's (its workspace, its
-/// credential sources), so the result compares field by field with the
-/// host snapshot; [`guest_snapshot`] is the same resolution as the guest
-/// jail itself performs it.
+/// carried environment, the workspace the share mounts, carried filesystem
+/// narrowings/mode/cwd/commands/observe/terminal, the allow set as it
+/// crosses, and the vaulted launch declaration's credentials. Limits are
+/// compared separately ([`carried_limits`]). Paths are the host's (its
+/// workspace, its credential sources), so the result compares field by field
+/// with the host snapshot; [`guest_snapshot`] is the same resolution as a
+/// legacy guest jail performs it.
 fn carried_shape(snapshot: &PolicySnapshot) -> Result<PolicySnapshot, String> {
     let launch = guest_launch_profile(snapshot);
+    let carry = build_policy_carry(snapshot);
+    let attached = snapshot.terminal == Some(crate::policy::TerminalMode::Attached);
     resolve_side(
         snapshot,
-        &Side::Host,
+        &Side::Host {
+            carry: &carry,
+            attached,
+        },
         snapshot.roots.workspace.as_bytes(),
         launch.as_ref(),
         None,
@@ -1416,37 +1989,46 @@ fn carried_shape(snapshot: &PolicySnapshot) -> Result<PolicySnapshot, String> {
 /// `--workspace` and working directory (`guest.py` `SHARE_MOUNT`).
 pub const GUEST_SHARE_MOUNT: &str = "/mnt/workspace";
 
-/// The `--limit` arguments the guest controller adds to every guest jail
-/// run besides the wall (`guest.py` `run_command`), as it spells them:
-/// [`GUEST_FIXED_LIMITS`] in the guest jail's grammar.
+/// The `--limit` arguments a legacy guest controller adds to every guest jail
+/// run besides the wall (`guest.py` `run_command` when `policy` is `None`),
+/// as it spells them: [`GUEST_FIXED_LIMITS`] in the guest jail's grammar.
 pub const GUEST_LIMIT_ARGUMENTS: [&str; 3] = ["mem=512MiB", "swap=0", "pids=64"];
 
-/// The snapshot the guest jail resolves for an attempt of `snapshot` with
-/// `wall` seconds (finding F4), as it resolves it: the guest controller's
-/// command line (`guest.py` `run_command`: the share mount as workspace,
-/// the wall and fixed limits, one `--allow-host` per crossing rule,
-/// `--launch` of the generated declaration, which `launch` is as its loader
-/// reads it) and the guest's environment. Its digest is what the guest
-/// receipt's `policy.digest` must say: the host checks it after the run,
-/// so a guest jail whose baselines or digest differ from this binary's
-/// (another version in the image) is refused, never mirrored.
+/// The snapshot a legacy guest jail (without `PolicyCarry`) resolves for an
+/// attempt of `snapshot` with `wall` seconds (finding F4).
 fn guest_snapshot(
     snapshot: &PolicySnapshot,
     wall: u32,
     launch: Option<&crate::launch_profile::LaunchProfile>,
     workspace: &[u8],
 ) -> Result<PolicySnapshot, String> {
-    resolve_side(snapshot, &Side::Guest { wall }, workspace, launch, None)
+    resolve_side(
+        snapshot,
+        &Side::GuestLegacy { wall },
+        workspace,
+        launch,
+        None,
+    )
 }
 
 /// Which resolution of the carried inputs [`resolve_side`] performs.
-enum Side {
+enum Side<'a> {
     /// The host's comparison shape: no limits (compared on their own).
-    Host,
-    /// The guest jail's own resolution, with the controller's limits.
-    Guest {
+    Host {
+        carry: &'a protocol::PolicyCarry,
+        attached: bool,
+    },
+    /// Legacy 2026-11-15 guest jail resolution (fixed limits + `LANG=C.UTF-8`).
+    GuestLegacy {
         /// The wall the attempt crosses with, in seconds.
         wall: u32,
+    },
+    /// Upgraded Phase 3 guest jail resolution with `PolicyCarry`.
+    GuestCarried {
+        /// The wall the attempt crosses with, in seconds.
+        wall: u32,
+        carry: &'a protocol::PolicyCarry,
+        attached: bool,
     },
 }
 
@@ -1454,22 +2036,33 @@ enum Side {
 /// the guest's environment, `workspace` as the root and `launch` applied.
 fn resolve_side(
     snapshot: &PolicySnapshot,
-    side: &Side,
+    side: &Side<'_>,
     workspace: &[u8],
     launch: Option<&crate::launch_profile::LaunchProfile>,
     program: Option<&crate::guest_program::GuestProgram>,
 ) -> Result<PolicySnapshot, String> {
     use crate::policy::{Layer, LayerOrigin, PolicyDelta, ResolveInputs, ScratchRoot};
-    let lookup = |name: &str| {
-        GUEST_ADMITTED_ENVIRONMENT
-            .iter()
-            .find(|(admitted, _)| *admitted == name)
-            .map(|(_, value)| value.as_bytes().to_vec())
+    let carry = match side {
+        Side::Host { carry, .. } | Side::GuestCarried { carry, .. } => Some(*carry),
+        Side::GuestLegacy { .. } => None,
+    };
+    let carried_env: Option<Vec<(String, String)>> = carry.map(|c| c.env.clone());
+    let lookup = move |name: &str| {
+        if let Some(env) = &carried_env {
+            env.iter()
+                .find(|(admitted, _)| admitted == name)
+                .map(|(_, value)| value.as_bytes().to_vec())
+        } else {
+            GUEST_ADMITTED_ENVIRONMENT
+                .iter()
+                .find(|(admitted, _)| *admitted == name)
+                .map(|(_, value)| value.as_bytes().to_vec())
+        }
     };
     let baseline = crate::profiles::baseline(snapshot.profile, snapshot.platform, &lookup);
     let limits = match side {
-        Side::Host => crate::policy::Ceilings::default(),
-        Side::Guest { wall } => {
+        Side::Host { .. } => crate::policy::Ceilings::default(),
+        Side::GuestLegacy { wall } => {
             let mut arguments = vec![format!("wall={wall}s")];
             arguments.extend(
                 GUEST_LIMIT_ARGUMENTS
@@ -1478,8 +2071,15 @@ fn resolve_side(
             );
             crate::config::ceilings_from_cli(&arguments).map_err(|error| error.message)?
         }
+        Side::GuestCarried { wall, carry, .. } => {
+            let mut arguments = vec![format!("wall={wall}s")];
+            for item in &carry.limits {
+                arguments.push(format!("{}={}", item.key, item.value));
+            }
+            crate::config::ceilings_from_cli(&arguments).map_err(|error| error.message)?
+        }
     };
-    let delta = PolicyDelta {
+    let mut delta = PolicyDelta {
         network_allow: if program.is_some() {
             launch.map_or_else(
                 || guest_allow_hosts(&snapshot.network),
@@ -1491,22 +2091,49 @@ fn resolve_side(
         limits,
         ..PolicyDelta::default()
     };
+    if let Some(carry) = carry {
+        delta.deny_read = carry
+            .deny_read
+            .iter()
+            .map(|r| r.as_bytes().to_vec())
+            .collect();
+        delta.read_only = carry
+            .read_only
+            .iter()
+            .map(|r| r.as_bytes().to_vec())
+            .collect();
+        if let Some(cov) = &carry.protected_coverage {
+            delta.protected_coverage = crate::policy::ProtectedCoverage::parse(cov);
+        }
+        if let Some(mode) = &carry.workspace_mode {
+            delta.workspace_mode = crate::policy::WorkspaceMode::parse(mode);
+        }
+        if snapshot.profile == ProfileName::Build
+            && delta.workspace_mode == Some(crate::policy::WorkspaceMode::Isolated)
+        {
+            delta.read_write.push(workspace.to_vec());
+        }
+        if let Some(obs) = &carry.observe {
+            delta.observe = match obs.as_str() {
+                "on" => Some(crate::records::ObserveMode::On),
+                "off" => Some(crate::records::ObserveMode::Off),
+                _ => None,
+            };
+        }
+    }
     // The guest jail's §6.2 order: the launch profile's own grants, then
     // the command line.
     let mut layers: Vec<Layer> = match side {
-        Side::Host if program.is_none() => Vec::new(),
+        Side::Host { .. } if program.is_none() => Vec::new(),
         _ => launch
             .and_then(crate::launch_profile::network_layer)
             .into_iter()
             .collect(),
     };
-    if !delta.network_allow.is_empty() || delta.limits != crate::policy::Ceilings::default() {
+    if delta != PolicyDelta::default() {
         layers.push(Layer {
             origin: LayerOrigin::CommandLine,
-            base_dir: match side {
-                Side::Host => None,
-                Side::Guest { .. } => Some(workspace.to_vec()),
-            },
+            base_dir: Some(workspace.to_vec()),
             delta,
         });
     }
@@ -1535,6 +2162,23 @@ fn resolve_side(
     let mut resolved = crate::policy::resolve(&inputs).map_err(|error| error.message)?;
     if let Some(launch) = launch {
         resolved = crate::launch_profile::apply(resolved, launch).map_err(|error| error.message)?;
+    }
+    if let Some(carry) = carry {
+        if let Some(cwd) = &carry.cwd {
+            resolved.snapshot.roots.cwd = crate::records::NativeString::Text(cwd.clone());
+        }
+        if let Some(cmds) = &carry.commands {
+            resolved.snapshot.commands = crate::commands::Rules {
+                deny: cmds.deny.clone(),
+                forbid: cmds.forbid.clone(),
+            };
+        }
+    }
+    if matches!(
+        side,
+        Side::Host { attached: true, .. } | Side::GuestCarried { attached: true, .. }
+    ) {
+        resolved.snapshot.terminal = Some(crate::policy::TerminalMode::Attached);
     }
     Ok(resolved.snapshot)
 }
@@ -1631,19 +2275,13 @@ fn carried_launch(launch: Option<&LaunchSnapshot>) -> Result<(), NotCarried> {
             header: _,
             paths: _,
             binaries,
-            refresh,
+            refresh: _,
             env: _,
         } = policy;
         carried(
             format!("{key}.vault.binaries"),
             binaries.is_empty(),
             "executable bindings pin host files the guest does not have",
-        )?;
-        carried(
-            format!("{key}.vault.refresh"),
-            refresh.is_none(),
-            "a refresh would rotate the token inside the guest, and the rotated token would \
-             never reach the host's source",
         )?;
     }
     Ok(())
@@ -1671,8 +2309,8 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
     } = host;
     carried(
         "terminal",
-        terminal.is_none(),
-        "an attached terminal is not relayed into the guest",
+        *terminal == expected.terminal,
+        "this terminal mode is not carried into the guest",
     )?;
     carried(
         "lifetime_boundary",
@@ -1681,8 +2319,8 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
     )?;
     carried(
         "commands",
-        commands.is_empty(),
-        "the guest jail checks no command rules",
+        *commands == expected.commands,
+        "the guest jail could not carry these command rules",
     )?;
     let Roots {
         workspace,
@@ -1708,7 +2346,7 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
     carried(
         "roots.cwd",
         *cwd == expected.roots.cwd,
-        "the guest jail starts in the workspace root",
+        "only clean workspace-relative working directories cross into the guest",
     )?;
     let FilesystemSnapshot {
         read_write,
@@ -1718,16 +2356,17 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
         protected_coverage,
         workspace_mode,
     } = filesystem;
-    let baseline_only = "the guest jail applies the profile's baseline only";
+    let baseline_only = "only workspace-relative narrowings and baseline roots cross to the guest";
     carried(
         "filesystem.workspace_mode",
         *workspace_mode == expected.filesystem.workspace_mode,
-        "isolated copy-on-write workspace mode is not yet carried across the VM boundary",
+        "this workspace mode is not carried across the VM boundary",
     )?;
     carried(
         "filesystem.deny_read",
         *deny_read == expected.filesystem.deny_read,
-        "the guest jail denies no read its baseline does not, so the denial would be dropped",
+        "only workspace-relative --deny-read paths cross into the guest; host paths outside the \
+         workspace cannot be enforced inside the guest",
     )?;
     carried(
         "filesystem.read_write",
@@ -1737,7 +2376,7 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
     carried(
         "filesystem.read_only",
         *read_only == expected.filesystem.read_only,
-        baseline_only,
+        "only workspace-relative --ro paths and Linux baseline roots cross into the guest",
     )?;
     carried(
         "filesystem.protected_segments",
@@ -1747,7 +2386,7 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
     carried(
         "filesystem.protected_coverage",
         *protected_coverage == expected.filesystem.protected_coverage,
-        baseline_only,
+        "the guest jail carries root_only and existing_and_root protection only",
     )?;
     let NetworkSnapshot {
         mode,
@@ -1759,7 +2398,7 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
     carried(
         "network.mode",
         *mode == expected.network.mode,
-        "tool runs offline and agent runs its own proxy in the guest",
+        "tool/build run offline and agent runs through the proxy",
     )?;
     let respelled = "the allow set does not re-parse to the same rules in the guest";
     carried("network.allow", *allow == expected.network.allow, respelled)?;
@@ -1778,13 +2417,13 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
         *translation_prefixes == expected.network.translation_prefixes,
         "the guest's host manifest configures no NAT64 prefixes",
     )?;
-    carried_limits(limits)?;
+    carried_limits(*profile, *platform, limits)?;
     let ObservationSnapshot {
         learning,
         mode: observe,
         evidence,
     } = observation;
-    let observed = "the guest jail observes with its profile's baseline";
+    let observed = "the guest jail carries strict observation mode (on/off) without learning";
     carried(
         "observation.learning",
         *learning == expected.observation.learning,
@@ -1820,8 +2459,8 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
         return Err(NotCarried::new(
             "environment.bindings",
             format!(
-                "the guest jail's environment differs at {}: it admits LANG=C.UTF-8 only and \
-                 carries no launch-profile environment",
+                "the guest jail's environment differs at {}: it admits contained variables \
+                 (LANG, TERM, TZ) only and carries no extra launch-profile environment bindings",
                 names.into_iter().collect::<Vec<_>>().join(", ")
             ),
         ));
@@ -1843,7 +2482,7 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
     Ok(())
 }
 
-/// The ceiling the guest controller adds for `key`, if it adds one.
+/// The ceiling the legacy guest controller adds for `key`, if it adds one.
 fn guest_fixed_limit(key: LimitKey) -> Option<u64> {
     GUEST_FIXED_LIMITS
         .iter()
@@ -1851,10 +2490,45 @@ fn guest_fixed_limit(key: LimitKey) -> Option<u64> {
         .map(|(_, value)| *value)
 }
 
-/// The limits rule of decision D1: the wall crosses, the guest adds its
-/// fixed pids, mem and swap ceilings (honouring a ceiling that equals one,
-/// or a preferred ceiling it is stricter than), and applies nothing else.
-fn carried_limits(limits: &LimitsSnapshot) -> Result<(), NotCarried> {
+/// Phase 3 limits rule: `wall` is 1..=[`protocol::WALL_MAX`] whole seconds,
+/// and every additional ceiling must parse in `ukai-jail`'s limit grammar
+/// (carried to the guest via `PolicyCarry.limits` unless it equals the
+/// profile's baseline preferred ceiling).
+fn carried_limits(
+    _profile: ProfileName,
+    _platform: Os,
+    limits: &LimitsSnapshot,
+) -> Result<(), NotCarried> {
+    let LimitsSnapshot {
+        wall,
+        pids,
+        mem,
+        swap,
+        storage,
+        inodes,
+        cpu,
+    } = limits;
+    wall_seconds(wall.as_ref()).map_err(|detail| NotCarried::new("limits.wall", detail))?;
+    for (key, ceiling) in [
+        (LimitKey::Pids, pids),
+        (LimitKey::Mem, mem),
+        (LimitKey::Swap, swap),
+        (LimitKey::Storage, storage),
+        (LimitKey::Inodes, inodes),
+        (LimitKey::Cpu, cpu),
+    ] {
+        let Some(ceiling) = ceiling else { continue };
+        let field = format!("limits.{}", key.as_str());
+        crate::config::parse_limit_value(&field, key, &ceiling.value).map_err(|_| {
+            NotCarried::new(field, format!("`{}` is not a valid limit", ceiling.value))
+        })?;
+    }
+    Ok(())
+}
+
+/// Legacy limits rule for 2026-11-15 guests lacking `POLICY_CARRY_CONTRACT`:
+/// the guest adds fixed pids=64, mem=512MiB and swap=0 and applies nothing else.
+fn carried_limits_legacy(limits: &LimitsSnapshot) -> Result<(), NotCarried> {
     let LimitsSnapshot {
         wall,
         pids,
@@ -1973,6 +2647,69 @@ fn validate_policy(snapshot: &PolicySnapshot) -> Result<(), JailError> {
 // ---------------------------------------------------------------------------
 // Decision D3: the vault hand-off
 // ---------------------------------------------------------------------------
+
+/// Validates and collects the supervisor-staged vault secrets for the
+/// macOS host-side vault proxy. Raw secret values are never copied or encoded
+/// for wire transport; `refresh` policies are supported directly on the host.
+fn host_vault_secrets(
+    plan: &PreparedPlan,
+) -> Result<Vec<std::sync::Arc<crate::vault::Secret>>, JailError> {
+    let staged: &[std::sync::Arc<crate::vault::Secret>] = plan
+        .launch
+        .as_ref()
+        .map_or(&[], |handoff| handoff.vault.as_slice());
+    if plan
+        .launch
+        .as_ref()
+        .is_some_and(|handoff| !handoff.binds.is_empty())
+    {
+        return Err(refused(
+            "--vm: the supervisor staged read-only credential binds, which never cross to \
+             the guest",
+        ));
+    }
+    let Some(launch) = plan
+        .request
+        .snapshot
+        .launch
+        .as_ref()
+        .filter(|launch| !launch.credentials.is_empty())
+    else {
+        if let Some(secret) = staged.first() {
+            return Err(invalid(format!(
+                "--vm: vault secret `{}` was staged for a policy that declares no credentials",
+                secret.id
+            )));
+        }
+        return Ok(Vec::new());
+    };
+    let mut secrets = Vec::with_capacity(launch.credentials.len());
+    for credential in &launch.credentials {
+        let secret = staged
+            .iter()
+            .find(|secret| secret.id == credential.id)
+            .ok_or_else(|| {
+                refused(format!(
+                    "--vm: vault credential `{}` has no value the supervisor staged; the VM \
+                     tier reads no credential source itself",
+                    credential.id
+                ))
+            })?;
+        secrets.push(secret.clone());
+    }
+    if let Some(extra) = staged.iter().find(|secret| {
+        !launch
+            .credentials
+            .iter()
+            .any(|credential| credential.id == secret.id)
+    }) {
+        return Err(invalid(format!(
+            "--vm: vault secret `{}` was staged but the policy does not declare it",
+            extra.id
+        )));
+    }
+    Ok(secrets)
+}
 
 /// The vaulted launch of one `--vm` attempt (decision D3): the guest's launch
 /// declaration, generated from the snapshot's `launch` group
@@ -2489,8 +3226,18 @@ impl PreparedExecution for VmExecution {
                     );
                     details.insert(
                         "workspace_share".to_owned(),
-                        Value::String("live-virtio-fs".to_owned()),
+                        Value::String(if self.isolated {
+                            "live-virtio-fs-ro+guest-overlayfs".to_owned()
+                        } else {
+                            "live-virtio-fs".to_owned()
+                        }),
                     );
+                    if self.host_proxy.is_some() {
+                        details.insert(
+                            "egress_proxy".to_owned(),
+                            Value::String("macos-host-proxy+vsock-1025".to_owned()),
+                        );
+                    }
                     details.insert(
                         "share_measurements".to_owned(),
                         Value::String(
@@ -2518,7 +3265,9 @@ impl PreparedExecution for VmExecution {
                 teardown: Some(Teardown { tree: None }),
             })
         };
-        if execution.vault_lease.check().is_err() {
+        if let Some(lease) = &execution.vault_lease
+            && lease.check().is_err()
+        {
             return Err(fail(refused(
                 "--vm: the staged credential source changed before release",
             )));
@@ -2526,9 +3275,14 @@ impl PreparedExecution for VmExecution {
         if let Err(error) = execution.connection.send(&protocol::ToVm::Run) {
             return Err(fail(transport(error)));
         }
-        let revocation =
-            revocation::Watch::start(&execution.connection, execution.vault_lease.clone())
-                .map_err(|reason| fail(refused(reason)))?;
+        let revocation = if let Some(lease) = &execution.vault_lease {
+            Some(
+                revocation::Watch::start(&execution.connection, lease.clone())
+                    .map_err(|reason| fail(refused(reason)))?,
+            )
+        } else {
+            None
+        };
         let supervisor_pid = match execution
             .connection
             .next_frame_within(control::HANDSHAKE_TIMEOUT)
@@ -2551,7 +3305,17 @@ impl PreparedExecution for VmExecution {
                 return Err(fail(transport(error)));
             }
         };
-        revocation.check().map_err(|reason| fail(refused(reason)))?;
+        if let Some(watch) = &revocation {
+            watch.check().map_err(|reason| fail(refused(reason)))?;
+        }
+        let pty_session = if execution.pty.is_some()
+            // SAFETY: `isatty` reads descriptor state without mutating it.
+            && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1
+        {
+            pty::HostPtySession::enter(libc::STDIN_FILENO).ok()
+        } else {
+            None
+        };
         Ok(Box::new(VmRunning {
             inner: execution,
             supervisor_pid,
@@ -2565,11 +3329,16 @@ impl PreparedExecution for VmExecution {
             wall_reported: false,
             finished: false,
             failed: false,
-            revocation: Some(revocation),
+            revocation,
+            pty_session,
+            pty_stdin_eof: false,
         }))
     }
 
-    fn abort(self: Box<Self>) -> Result<Teardown, JailError> {
+    fn abort(mut self: Box<Self>) -> Result<Teardown, JailError> {
+        if let Some(hp) = &mut self.host_proxy {
+            let _ = hp.stop();
+        }
         drop(self.connection);
         Ok(Teardown { tree: None })
     }
@@ -2597,6 +3366,10 @@ struct VmRunning {
     finished: bool,
     failed: bool,
     revocation: Option<revocation::Watch>,
+    /// Active raw-mode host PTY guard; restores `termios` cleanly on drop.
+    pty_session: Option<pty::HostPtySession>,
+    /// Set once host stdin returns EOF so `poll()` never busy-spins on it.
+    pty_stdin_eof: bool,
 }
 
 /// The cgroup the guest controller creates for each attempt
@@ -2648,13 +3421,91 @@ impl VmRunning {
         executable: bool,
         payload: &[u8],
     ) -> Result<(), JailError> {
-        use std::ffi::CString;
-        use std::os::fd::FromRawFd as _;
+        if group == "overlay" {
+            return self.export_overlay(relative, executable, payload);
+        }
         if group != "workspace" && group != "evidence" {
             return Err(refused(format!(
                 "--vm: the guest exported unknown group `{group}`"
             )));
         }
+        let root = self.inner.attempt_dir.join(group);
+        Self::export_under(&root, relative, executable, payload)
+    }
+
+    /// Exports `--isolate` overlay artifacts from the Linux guest into the
+    /// macOS host attempt directory so `ukai-jail diff` / `apply` / `discard`
+    /// operate natively on macOS.
+    fn export_overlay(
+        &self,
+        relative: &str,
+        executable: bool,
+        payload: &[u8],
+    ) -> Result<(), JailError> {
+        if !self.inner.isolated {
+            return Err(refused(
+                "--vm: unexpected overlay export for a non-isolated attempt",
+            ));
+        }
+        if relative == crate::overlay::OVERLAY_MANIFEST_NAME {
+            let mut manifest: crate::overlay::OverlayManifest = serde_json::from_slice(payload)
+                .map_err(|error| {
+                    refused(format!("--vm: guest overlay.json failed to parse: {error}"))
+                })?;
+            if manifest.schema != crate::overlay::SCHEMA_OVERLAY {
+                return Err(refused(format!(
+                    "--vm: guest overlay.json has unexpected schema `{}`",
+                    manifest.schema
+                )));
+            }
+            manifest.attempt_id = self.inner.attempt_id.clone();
+            manifest.workspace = self.inner.workspace.display().to_string();
+            let rewritten = serde_json::to_vec_pretty(&manifest).map_err(|error| {
+                refused(format!(
+                    "--vm: overlay.json could not be serialized: {error}"
+                ))
+            })?;
+            return Self::export_under(
+                &self.inner.attempt_dir,
+                crate::overlay::OVERLAY_MANIFEST_NAME,
+                false,
+                &rewritten,
+            );
+        }
+        if relative == crate::overlay::OVERLAY_PATCH_NAME {
+            return Self::export_under(
+                &self.inner.attempt_dir,
+                crate::overlay::OVERLAY_PATCH_NAME,
+                false,
+                payload,
+            );
+        }
+        if relative.starts_with("upper/") {
+            let overlay_root = self
+                .inner
+                .attempt_dir
+                .join(crate::overlay::OVERLAY_DIR_NAME);
+            if !overlay_root.exists() {
+                std::fs::create_dir(&overlay_root).map_err(transport)?;
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ =
+                    std::fs::set_permissions(&overlay_root, std::fs::Permissions::from_mode(0o700));
+            }
+            return Self::export_under(&overlay_root, relative, executable, payload);
+        }
+        Err(refused(format!(
+            "--vm: invalid overlay export path `{relative}`"
+        )))
+    }
+
+    fn export_under(
+        root: &Path,
+        relative: &str,
+        executable: bool,
+        payload: &[u8],
+    ) -> Result<(), JailError> {
+        use std::ffi::CString;
+        use std::os::fd::FromRawFd as _;
         if relative.is_empty()
             || relative.starts_with('/')
             || relative
@@ -2667,7 +3518,6 @@ impl VmRunning {
         }
         let name =
             |part: &str| CString::new(part).map_err(|_| refused("--vm: an export path held a NUL"));
-        let root = self.inner.attempt_dir.join(group);
         let open_dir = |path: &Path| {
             let text = CString::new(path.as_os_str().as_encoded_bytes())
                 .map_err(|_| refused("--vm: the attempt directory path held a NUL"))?;
@@ -2690,7 +3540,7 @@ impl VmRunning {
             // SAFETY: `fd` is a freshly opened, owned descriptor.
             Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
         };
-        let mut directory = open_dir(&root)?;
+        let mut directory = open_dir(root)?;
         let parts: Vec<&str> = relative.split('/').collect();
         for part in &parts[..parts.len() - 1] {
             let part = name(part)?;
@@ -2939,10 +3789,41 @@ impl VmRunning {
 }
 
 impl VmRunning {
+    /// Stops the host proxy (idempotently) and merges host-verified network
+    /// enforcement, `proxy.net` coverage, and vault details into `self.guest`.
+    fn merge_host_proxy_facts(&mut self) {
+        if let Some(hp) = &mut self.inner.host_proxy {
+            let _ = hp.stop();
+            if let Some(guest) = &mut self.guest {
+                guest.applied.network = hp.applied_network();
+                guest.coverage.proxy_net = hp.proxy_coverage_entry();
+                guest.details.insert(
+                    "proxy_mode".to_owned(),
+                    Value::String("macos-host-proxy+vsock-1025".to_owned()),
+                );
+                if let Some(vault_details) = hp.vault_details() {
+                    guest.details.insert("host_vault".to_owned(), vault_details);
+                }
+            }
+        }
+    }
+
     fn wait_frames(&mut self, deadline: Deadline) -> RunEvent {
+        const PTY_POLL_STEP: Duration = Duration::from_millis(50);
         loop {
+            if let Some(hp) = &mut self.inner.host_proxy {
+                hp.check_alive();
+            }
             if let Some(Err(reason)) = self.revocation.as_ref().map(revocation::Watch::check) {
                 return RunEvent::Unknown { reason };
+            }
+            if let Some(pty) = &mut self.pty_session
+                && let Some(size) = pty.take_resize()
+            {
+                let _ = self.inner.connection.send(&protocol::ToVm::Resize {
+                    rows: size.rows,
+                    cols: size.cols,
+                });
             }
             let budget = deadline
                 .at
@@ -2951,11 +3832,52 @@ impl VmRunning {
             if budget.is_zero() {
                 return RunEvent::WallExpired;
             }
-            let frame = match self
-                .inner
-                .connection
-                .next_frame_within(budget.min(POLL_STEP))
+            if let Some(pty) = &self.pty_session
+                && !self.pty_stdin_eof
+                && !self.inner.connection.has_buffered_line()
             {
+                let pty_fd = pty.fd();
+                match self
+                    .inner
+                    .connection
+                    .poll_with_stdin(pty_fd, budget.min(PTY_POLL_STEP))
+                {
+                    Ok((socket_ready, stdin_ready)) => {
+                        if stdin_ready {
+                            let mut buf = [0_u8; 4096];
+                            // SAFETY: `read` writes into our valid stack buffer on `pty_fd`.
+                            let n =
+                                unsafe { libc::read(pty_fd, buf.as_mut_ptr().cast(), buf.len()) };
+                            if n > 0 {
+                                let data = protocol::encode_data(&buf[..n as usize]);
+                                if let Err(error) =
+                                    self.inner.connection.send(&protocol::ToVm::Stdin { data })
+                                {
+                                    return RunEvent::Unknown {
+                                        reason: format!("guest PTY stdin relay failed: {error}"),
+                                    };
+                                }
+                            } else if n == 0 {
+                                self.pty_stdin_eof = true;
+                            }
+                        }
+                        if !socket_ready {
+                            continue;
+                        }
+                    }
+                    Err(error) => {
+                        return RunEvent::Unknown {
+                            reason: format!("the attempt transport poll failed: {error}"),
+                        };
+                    }
+                }
+            }
+            let step = if self.pty_session.is_some() {
+                PTY_POLL_STEP
+            } else {
+                POLL_STEP
+            };
+            let frame = match self.inner.connection.next_frame_within(budget.min(step)) {
                 Ok(control::Within::Frame(frame)) => frame,
                 Ok(control::Within::Idle) => continue,
                 Ok(control::Within::End) => {
@@ -3083,7 +4005,10 @@ impl VmRunning {
                     return RunEvent::Unknown { reason: message };
                 }
                 protocol::FromVm::Done { exit_code, stop } => {
+                    // Restore host terminal attributes immediately once the guest finishes.
+                    self.pty_session = None;
                     self.finished = true;
+                    self.merge_host_proxy_facts();
                     match checked_guest_stop(stop) {
                         Ok(stop) => self.stop = Some(stop),
                         Err(reason) => {

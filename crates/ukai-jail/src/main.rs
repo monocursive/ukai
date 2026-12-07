@@ -187,31 +187,37 @@ fn credential(context: &Context, command: &CredentialCommand) -> ExitCode {
 // state (J14, jail-interactive-sessions.md §4.9), vm (J18, jail-macos.md §6)
 // ---------------------------------------------------------------------------
 
-/// `ukai-jail vm` (J18, jail-macos.md §6): the warm-guest verbs. `stop`
-/// asks the per-operator `ukai-vm` for an orderly stop and exits 0 when no
-/// VM is running. This verb exists only on macOS; elsewhere `vm` remains
-/// available as a launch-profile shortcut.
+/// `ukai-jail vm` (J18, jail-macos.md §6): the warm-guest verbs. `status`
+/// reports readiness and running state; `stop` asks the per-operator `ukai-vm`
+/// for an orderly stop and exits 0 when no VM is running. This verb exists
+/// only on macOS; elsewhere `vm` remains available as a launch-profile shortcut.
 #[cfg(target_os = "macos")]
 fn vm(context: &Context, command: &VmCommand) -> ExitCode {
-    let VmCommand::Stop(args) = command;
-    #[cfg(target_os = "macos")]
+    let data_dir = match ukai_jail::state::data_dir(&context.env_settings, context.home.as_deref())
     {
-        let data_dir =
-            match ukai_jail::state::data_dir(&context.env_settings, context.home.as_deref()) {
-                Ok(dir) => dir,
-                Err(error) => return fail(&error),
-            };
-        match platform::macos::vm::stop_guest(&data_dir, args.json) {
-            Ok(message) => {
-                if args.json {
-                    println!("{}", records::escape_control(&message));
-                } else {
-                    ukai_jail::diag!("ukai-jail: vm: {}", records::escape_control(&message));
-                }
-                ExitCode::SUCCESS
+        Ok(dir) => dir,
+        Err(error) => return fail(&error),
+    };
+    let (json, result) = match command {
+        VmCommand::Status(args) => (
+            args.json,
+            platform::macos::vm::status_guest(&data_dir, args.json),
+        ),
+        VmCommand::Stop(args) => (
+            args.json,
+            platform::macos::vm::stop_guest(&data_dir, args.json),
+        ),
+    };
+    match result {
+        Ok(message) => {
+            if json {
+                println!("{}", records::escape_control(&message));
+            } else {
+                ukai_jail::diag!("ukai-jail: vm: {}", records::escape_control(&message));
             }
-            Err(error) => fail(&error),
+            ExitCode::SUCCESS
         }
+        Err(error) => fail(&error),
     }
 }
 
@@ -470,8 +476,11 @@ fn resolve_overlay_for_cli(
     workspace: Option<&std::path::Path>,
 ) -> Result<ukai_jail::overlay::ResolvedOverlay, JailError> {
     let data_dir = ukai_jail::state::data_dir(&context.env_settings, context.home.as_deref())?;
+    if let Some(id) = attempt_id {
+        return ukai_jail::overlay::resolve_attempt_by_id(&data_dir, id);
+    }
     let ws = supervisor::state_workspace(context, workspace)?;
-    ukai_jail::overlay::resolve_attempt(&data_dir, &ws, attempt_id)
+    ukai_jail::overlay::resolve_attempt(&data_dir, &ws, None)
 }
 
 fn overlay_diff(context: &Context, args: &DiffArgs) -> ExitCode {
@@ -1378,6 +1387,29 @@ fn capability_json(capability: &Capability) -> serde_json::Value {
 }
 
 fn doctor(context: &Context, args: &DoctorArgs) -> ExitCode {
+    #[cfg(target_os = "macos")]
+    let vm_context;
+    #[cfg(target_os = "macos")]
+    let context = if args.selection.profile.as_deref() != Some("none") {
+        match ukai_jail::state::data_dir(&context.env_settings, context.home.as_deref())
+            .ok()
+            .and_then(|dir| ukai_jail::platform::macos::vm::VmPlatform::new(&dir).ok())
+        {
+            Some(platform) => {
+                vm_context = supervisor::Context {
+                    platform: Box::new(platform),
+                    env_settings: context.env_settings.clone(),
+                    cwd: context.cwd.clone(),
+                    home: context.home.clone(),
+                    env_lookup: Box::new(supervisor::env_bytes),
+                };
+                &vm_context
+            }
+            None => context,
+        }
+    } else {
+        context
+    };
     let report = match supervisor::doctor(context, args) {
         Ok(report) => report,
         Err(error) => return fail(&error),
@@ -1665,12 +1697,16 @@ fn doctor_fix_text(report: &DoctorReport) -> String {
     if report.platform.os == records::Os::Macos {
         let _ = writeln!(
             out,
-            "- macOS native execution is retired; run through the warm Linux VM (`--vm`):"
+            "- macOS runs contained workloads in the per-operator warm microVM automatically \
+             once its image is installed (or explicitly with `--vm`):"
         );
-        let _ = writeln!(out, "    ukai-jail run --vm --profile tool -- /bin/true");
+        let _ = writeln!(out, "    ukai-vm doctor");
+        let _ = writeln!(out, "    ukai-jail vm status");
+        let _ = writeln!(out, "    ukai-jail run --profile tool -- /bin/true");
         let _ = writeln!(
             out,
-            "  Install or verify the VM runtime with `ukai-vm` (Apple Silicon, macOS 27+)."
+            "  Requires Apple Silicon and a prepared VM image under ~/.local/share/ukai-vm \
+             (or UKAI_VM_HOME)."
         );
         return out;
     }
@@ -1741,19 +1777,19 @@ fn doctor_fix_text(report: &DoctorReport) -> String {
             "  Then authorize ONLY `/usr/local/bin/bwrap` under Ubuntu 24.04+ AppArmor \
              (never globally disable `kernel.apparmor_restrict_unprivileged_userns`):"
         );
-        let _ = writeln!(out, "    sudo tee /etc/apparmor.d/ukai-bwrap <<'EOF'");
-        let _ = writeln!(out, "    abi <abi/4.0>,");
-        let _ = writeln!(out, "    include <tunables/global>");
+        let _ = writeln!(out, "sudo tee /etc/apparmor.d/ukai-bwrap <<'EOF'");
+        let _ = writeln!(out, "abi <abi/4.0>,");
+        let _ = writeln!(out, "include <tunables/global>");
         let _ = writeln!(
             out,
-            "    profile ukai-bwrap /usr/local/bin/bwrap flags=(unconfined) {{"
+            "profile ukai-bwrap /usr/local/bin/bwrap flags=(unconfined) {{"
         );
-        let _ = writeln!(out, "      userns,");
-        let _ = writeln!(out, "    }}");
-        let _ = writeln!(out, "    EOF");
+        let _ = writeln!(out, "  userns,");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out, "EOF");
         let _ = writeln!(
             out,
-            "    sudo apparmor_parser -r /etc/apparmor.d/ukai-bwrap"
+            "sudo apparmor_parser -r /etc/apparmor.d/ukai-bwrap"
         );
     } else if has_unavailable_cap("filesystem_containment")
         || has_unavailable_cap("network_none")
@@ -1765,17 +1801,17 @@ fn doctor_fix_text(report: &DoctorReport) -> String {
             "- unprivileged user namespaces / AppArmor (Ubuntu 24.04+ blocks unprivileged userns \
              unless the bwrap binary has a narrow profile):"
         );
-        let _ = writeln!(out, "    BWRAP=$(command -v bwrap)");
-        let _ = writeln!(out, "    sudo tee /etc/apparmor.d/ukai-bwrap <<EOF");
-        let _ = writeln!(out, "    abi <abi/4.0>,");
-        let _ = writeln!(out, "    include <tunables/global>");
-        let _ = writeln!(out, "    profile ukai-bwrap $BWRAP flags=(unconfined) {{");
-        let _ = writeln!(out, "      userns,");
-        let _ = writeln!(out, "    }}");
-        let _ = writeln!(out, "    EOF");
+        let _ = writeln!(out, "BWRAP=$(command -v bwrap)");
+        let _ = writeln!(out, "sudo tee /etc/apparmor.d/ukai-bwrap <<EOF");
+        let _ = writeln!(out, "abi <abi/4.0>,");
+        let _ = writeln!(out, "include <tunables/global>");
+        let _ = writeln!(out, "profile ukai-bwrap $BWRAP flags=(unconfined) {{");
+        let _ = writeln!(out, "  userns,");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out, "EOF");
         let _ = writeln!(
             out,
-            "    sudo apparmor_parser -r /etc/apparmor.d/ukai-bwrap"
+            "sudo apparmor_parser -r /etc/apparmor.d/ukai-bwrap"
         );
         let _ = writeln!(
             out,
@@ -2082,40 +2118,47 @@ fn gc_json(report: &ukai_jail::gc::Report) -> serde_json::Value {
 fn run(context: &Context, args: &RunArgs, channels: supervisor::OperatorChannels) -> ExitCode {
     // J5-B1: X05.3 — this binary's stdout is the target's (§8.3).
     supervisor::release_stdout_after_prepare();
-    // J18 (jail-macos.md §6): `--vm` selects the warm-VM backend for the
-    // whole run, so the native platform is never asked to prepare: the
-    // attempt is a normal Linux jail attempt inside the guest, and the
-    // kernel-bound lifetime key is satisfiable there.
+    // On macOS, select the warm microVM automatically whenever a prepared VM
+    // installation is present (for contained profiles). Explicit `--vm` fails
+    // closed with `BackendUnavailable` if no image is installed; without `--vm`
+    // and without an installed image, fall back to `MacosPlatform` so refusal
+    // and vocabulary checks remain clean.
     #[cfg(target_os = "macos")]
     let vm_context;
     #[cfg(target_os = "macos")]
-    let context = if args.requests_vm() {
-        let data_dir =
-            match ukai_jail::state::data_dir(&context.env_settings, context.home.as_deref()) {
-                Ok(dir) => dir,
-                Err(error) => return fail(&error),
-            };
-        let platform = match ukai_jail::platform::macos::vm::VmPlatform::new(&data_dir) {
-            Ok(platform) => platform,
-            Err(mut error) => {
-                // Discovery/verification failures describe host prerequisites,
-                // not malformed CLI or policy input. No attempt exists yet.
-                error.code = ukai_jail::records::ErrorCode::BackendUnavailable;
-                error.stage = ukai_jail::records::ErrorStage::Probing;
-                error.remediation = ukai_jail::records::Remediation::HostSetup;
-                return fail(&error);
+    let context = {
+        let explicit_vm = args.requests_vm();
+        let wants_none = args.policy.selection.profile.as_deref() == Some("none");
+        if explicit_vm || !wants_none {
+            let data_dir =
+                match ukai_jail::state::data_dir(&context.env_settings, context.home.as_deref()) {
+                    Ok(dir) => dir,
+                    Err(error) => return fail(&error),
+                };
+            match ukai_jail::platform::macos::vm::VmPlatform::new(&data_dir) {
+                Ok(platform) => {
+                    vm_context = supervisor::Context {
+                        platform: Box::new(platform),
+                        env_settings: context.env_settings.clone(),
+                        cwd: context.cwd.clone(),
+                        home: context.home.clone(),
+                        env_lookup: Box::new(supervisor::env_bytes),
+                    };
+                    &vm_context
+                }
+                Err(mut error) if explicit_vm => {
+                    // Discovery/verification failures describe host prerequisites,
+                    // not malformed CLI or policy input. No attempt exists yet.
+                    error.code = ukai_jail::records::ErrorCode::BackendUnavailable;
+                    error.stage = ukai_jail::records::ErrorStage::Probing;
+                    error.remediation = ukai_jail::records::Remediation::HostSetup;
+                    return fail(&error);
+                }
+                Err(_) => context,
             }
-        };
-        vm_context = supervisor::Context {
-            platform: Box::new(platform),
-            env_settings: context.env_settings.clone(),
-            cwd: context.cwd.clone(),
-            home: context.home.clone(),
-            env_lookup: Box::new(supervisor::env_bytes),
-        };
-        &vm_context
-    } else {
-        context
+        } else {
+            context
+        }
     };
     let report = supervisor::run_with_channels(context, args, channels);
     // §6.1: `--label-only` prints the proposed execution label and describes

@@ -78,48 +78,55 @@ ouro-vm version
 ouro-vm doctor
 ```
 
-### The warm service (development, not shipped)
+### The warm microVM backend (Phase 3 on `dev`, not yet published)
 
-A warm backend with a **live workspace share** is under development on
-`dev` and is not part of the public download. No macOS `ukai-jail` client
-ships in the public cold-boot preview; its warm-client experiments used a
-client built from source. The local 0.1.0-preview.2 package at source
-`53e5605fd` includes both `ukai-jail` and `ukai-vm`. It is Developer-ID-signed,
-but neither notarized nor published. Its `ukai-jail run --vm` command starts
-and reuses the sibling warm service.
+On `dev`, the unified macOS warm microVM (`ukai-vm` + `ukai-jail`) replaces both
+the cold-boot preview path and the retired native macOS Endpoint Security
+custody track (see [ARCHITECTURE.md](ARCHITECTURE.md)):
+
+- **Automatic default on macOS:** Whenever a prepared VM image is installed
+  under `~/.local/share/ukai-vm` (or `UKAI_VM_HOME`), `ukai-jail run` and
+  `ukai-jail doctor` automatically select the warm microVM without needing
+  `--vm` (`--vm` remains accepted to require the VM backend explicitly). Use
+  `ukai-jail vm status [--json]` and `ukai-jail vm stop` to inspect or stop the
+  warm guest; switching workspaces or toggling `--isolate` transparently
+  recycles an idle guest.
+- **Host-side credential vault and egress proxy (zero guest NIC):** When the
+  guest session advertises `ukai.vm.host-vault-proxy/1`, the macOS host
+  supervisor runs Ukai's Rust HTTP/CONNECT/SOCKS5/TLS proxy and credential
+  vault directly on macOS and bridges guest proxy streams over dedicated vsock
+  port `1025`. The guest boots with **no `VZNATNetworkDeviceAttachment`** and
+  no IP route to the outside world; raw secrets, OAuth refresh tokens, and the
+  ephemeral CA private key never leave macOS host memory.
+- **Full policy carry and interactive PTY:** Guests advertising
+  `ukai.vm.policy-carry/1`, `ukai.vm.pty/1`, and `ukai.vm.isolate/1` carry
+  walls up to 24 hours (`1–86400 s`), resource ceilings (`pids`, `mem`, `swap`,
+  `storage`, `inodes`, `cpu`), contained environment variables (`LANG`, `TERM`,
+  `TZ`), workspace-relative `--deny-read` and `--ro`, working directory `cwd`,
+  `--trace`/`--observe`, `[jail.commands]`, `root_only`/`existing_and_root`
+  protection, interactive PTY sessions (`SIGWINCH` resize and clean terminal
+  restoration), and `--isolate` (read-only virtio-fs workspace share + guest
+  overlayfs exported back to macOS for native `ukai-jail diff`, `apply`, and
+  `discard`). Older 2026-11-15 images without those contracts fail closed
+  before staging.
+- **Honest execution boundary:** Workloads inside the microVM execute as
+  **Linux ARM64** binaries, not macOS Mach-O binaries, Xcode, or Apple SDKs.
+  Host-absolute paths outside the workspace, `all_descendants` coverage,
+  persistent host vendor state, staged (`copy_rw`/`bind_ro`) credentials, and
+  `--lifetime kernel-bound` remain refused before any guest contact.
 
 The [15 November signed-image proof](benchmarks/jail/results/macos-vm-admission-2026-11-15/README.md)
-backs twelve guest admissions, restricted to its exact disk and seed: ten
-direct capability rows plus derived `execution_boundary` and vault-only
-`credential_staging`. This allows required `pids=64` and `mem=512MiB` on that
-image; required swap remains unmeasured. Other images or requirements without
-a record refuse with `vm:not-measured:<requirement>` before any connection or
-boot. The owner-loss bound refuses with `vm:owner-loss-not-provided`.
-The wall must still be an explicit 1–300 s (`--limit wall=<n>s`); the
-profiles' own 30 m and 2 h walls are `vm:not-carried:limits.wall`.
-These guest component records do not qualify the rebuilt host command, normal
-source monitoring, vendor compatibility or full K113. The guest carries
-only the profile (`tool` or `agent`), the wall (whole seconds, 1–300), the
-argv, the network shape and vault-mode credentials; any other policy
-element that differs (deny-read, `--ro`/`--rw` grants, observation choices,
-ceilings other than the guest's pids=64, mem=512MiB and swap=0, staged
-credentials, an attached terminal, and the rest) refuses with
-`vm:not-carried:<field>`. That includes the environment: the guest's is
-`LANG=C.UTF-8` with no `TERM` or `TZ`, so a terminal that sets `TERM`
-refuses as `environment.bindings` unless the run unsets it.
-
-The historical 2026-11-02/03 measurements on the development Mac
+remains the retained measurement record backing twelve guest admissions for the
+exact legacy 2026-11-15 disk and seed (`GUEST_MEASUREMENTS` /
+`NATIVE_GUEST_MEASUREMENTS`); images outside those measured hashes continue to
+answer `vm:not-measured:<requirement>` until rebuilt and re-measured. The
+historical 2026-11-02/03 development records
 ([warm record](benchmarks/jail/results/macos-vm-warm-2026-11-02/README.md),
 [share record](benchmarks/jail/results/macos-vm-share-2026-11-02/README.md),
 [installed-package rows](benchmarks/jail/results/macos-vm-installed-2026-11-03/README.md))
-are development evidence only. Twenty attempts reused one boot at
-12.5–15.0 ms host-observed release latency, and jailed writes appeared on
-the host with the protected `.git` untouched. Their network probes were
-vacuous, the fault matrix ran half of K110, and the rows ran a client built
-from the repository. K108–K113 are `untested`, and the
-`macos-vm-development` publication scope in
-[`dist/release.json`](../crates/ukai-jail/dist/release.json) lists
-K108.1–K113.1 as unsupported.
+remain retained as development evidence only; K108–K113 remain `untested` in
+[`dist/release.json`](../crates/ukai-jail/dist/release.json) pending signed
+Phase 3 image qualification.
 
 The installer checks an embedded SHA-256 pin before mounting the 512 MiB DMG.
 It installs the bundled runtime and guest image under
@@ -177,89 +184,31 @@ needed. A crashed launcher can leave a disk there; never boot or reuse it.
 
 ## macOS: the native tier and `--vm` (work in progress)
 
-The macOS design has two tiers ([jail-macos.md](specs/jail-macos.md)); their
-implementation is work in progress on `dev`, and
-**neither is supported or shipped**. The isolated SIP-disabled development-VM
-[measurement spike](benchmarks/jail/results/macos-custody-spike-2026-11-01/README.md)
-ran on 2026-11-01 and found an open `launchctl kickstart` deputy route to both
-custodians; the route was closed and re-measured in the same VM on 2026-11-02
-([kickstart-fix record](benchmarks/jail/results/macos-k90-kickstart-fix-2026-11-02/README.md)),
-and K90 and NC01 remain blocked pending full release qualification. J16 now has
-[native candidate packaging tools](../crates/ukai-jail/dist/macos/README.md) and
-an unsigned installation check. It still needs an approved ES provisioning
-profile, a signed/notarized candidate and the protected-Mac acceptance run.
-J18's K108–K113 are `untested`; a `run --vm` with an explicit 1–300 s wall
-passes probing on development evidence only (below).
-The following describes the intended contract.
+Native macOS Endpoint Security custody (J16/J17 from [jail-macos.md](specs/jail-macos.md))
+is **retired** (see [ARCHITECTURE.md](ARCHITECTURE.md)). On macOS without an
+installed VM image, `ukai-jail` remains inspect-only (`version`, `explain`,
+`doctor`, `gc`, `diff`, `apply`, `discard`) and refuses execution cleanly.
 
-Current implementation: native execution is **off by default**. Setting
-`UKAI_JAIL_MACOS_NATIVE=dev` enables development only; a native receipt records
-`native_execution=dev`. Native credential, vault and vendor staging answer
-`unsupported` and refuse. J17 is wired before release (`J17_OBSERVE=true`):
-`macos-closed-v1` declares the exact ES notification set; loss-free attached
-`exec` and `fs.write` coverage is active only over that set. Synthetic producer
-receipts and development-VM observation smoke runs are tested; full live
-release acceptance remains pending.
+When a prepared Apple Silicon warm microVM image is installed under
+`~/.local/share/ukai-vm` (or `UKAI_VM_HOME`), `ukai-jail` selects the warm
+microVM automatically for contained runs (`--vm` remains accepted to require
+the VM backend explicitly). The warm guest starts on first use, reuses one boot
+across attempts, runs `ukai-jail` inside the Linux ARM64 guest, routes egress
+and vaulted credentials through the macOS host proxy over vsock port `1025`
+with zero guest NIC, relays interactive PTY I/O and `SIGWINCH` resizes, and
+supports `--isolate` over a read-only virtio-fs share with `overlay.json` /
+`overlay.patch` exported back to macOS. Inspect or stop the warm guest with
+`ukai-jail vm status` and `ukai-jail vm stop`.
 
-The current VM probe admits twelve requirements only for the exact disk and
-seed in the [15 November signed-image record](benchmarks/jail/results/macos-vm-admission-2026-11-15/README.md):
-ten direct guest capabilities plus derived `execution_boundary` and vault-only
-`credential_staging`. Required `pids=64` and `mem=512MiB` can pass admission;
-required swap remains unmeasured, and the owner-loss bound remains unsupported.
-An unmeasured requirement or another guest image refuses at probing with
-`vm:not-measured:<requirement>` before any connection or boot. A `tool` or
-`agent` plan still needs an explicit `--limit wall=<n>s` of 1–300 s; the
-profiles' own 30 m and 2 h walls refuse with `vm:not-carried:limits.wall`.
-The proof uses the installed, Developer-ID-signed package built from source
-`53e5605fd`. It does not qualify a rebuilt host client, normal host source
-monitoring, vendor compatibility or full K113. K108–K113 remain `untested`.
-
-The separate [signed `9ceada861` host candidate](benchmarks/jail/production-qualification-2026-11-15.md#corrected-signed-host-candidate)
-records fresh installed synthetic source-watch, warm-workflow, bounded wall
-termination and source-rebuild checks. It remains private and unnotarized;
-those results do not establish vendor compatibility or full release acceptance.
-A missing VM installation is exit 125 with `host_setup`. With native
-development enabled, a kernel-bound request explains that the VM tier is
-unavailable in this build; `--vm` is not a working remedy.
-
-**Native tier (J16), the intended default once released.** The design
-requires Seatbelt containment and two custodians defended from the workload;
-that defense still needs live acceptance evidence. The receipt's boundary
-`native_tree` identifies the custody mechanism, not a verified end. Only
-`tree_empty: true` with the required drain proof says the tree's end was
-verified; a `native_tree` receipt can instead report `tree_unknown`. Drainage
-requires the root to have entered the custody table. The guardian record
-always carries `sequence_start: "unverified"`: loss before the first
-delivered ES message may escape sequence-gap detection. This
-boundary does not provide Linux's kernel-bound lifetime guarantee. If both
-custodians are lost (a named residual), the tree can survive until you run
-`ukai-jail gc`, which attempts to signal only the recorded target by audit
-token. A gone or stale token is reported as target not found, not killed. Only
-`ukai-jail gc --abandon ATTEMPT` accepts that unverified end and releases
-the lease once both custodians' deaths are established. If the guardian's
-identity is absent or unreadable and preparation may have begun, abandonment
-refuses with exit 1 and retains state; `run` and `doctor` advise reboot, then
-`gc` (and explicit abandonment after reboot if integrity was lost). A proven
-refusal before preparation instead settles with `gc_finished`, without
-abandonment; a missing process alone is not that proof (§4.9 of jail-macos).
-Runs that must not depend on a userspace custodian need a supported Linux
-deployment or the separate released VM preview within its documented
-limits; this tree's `run --vm` refuses.
-
-**VM tier (J18), intended behavior: `--vm`.** A run executes in a warm Linux guest
-whose own jail provides the kernel-bound lifetime (`pid_namespace`,
-requirement `owner_loss_termination`). Native macOS refuses that
-requirement with `unsupported`; this build's VM tier refuses it too, before
-any boot. Linux `none` refuses it. In the intended qualified backend, the
-guest is started on first use, kept warm between runs, and stopped after an
-idle period or with `ukai-jail vm stop`; the guest's Linux receipt is
-verified and stored beside the host's (`evidence/jail.json`), and the host
-receipt takes the guest's applied facts from it, so its summary states the
-guest's applied network and observer facts. The guest jail's standard input
-is `/dev/null`, so `run --vm` refuses a standard input that is a pipe, a
-file or a socket; run it from a terminal or with `</dev/null`. This tier is the Linux VM preview above made into
-a backend, and the preview's limits — Linux ARM64 programs only, no Mac-built
-native add-ons such as compiled `node_modules` — carry over.
+Like the standalone preview, workloads inside the warm microVM run Linux ARM64
+executables (no macOS Mach-O binaries, Xcode, or Apple SDKs), and
+`--lifetime kernel-bound` refuses before boot (`vm:owner-loss-not-provided`).
+Historical J16/J17 custody spike records
+([2026-11-01 spike](benchmarks/jail/results/macos-custody-spike-2026-11-01/README.md),
+[kickstart-fix record](benchmarks/jail/results/macos-k90-kickstart-fix-2026-11-02/README.md),
+[signed `9ceada861` host candidate](benchmarks/jail/production-qualification-2026-11-15.md#corrected-signed-host-candidate))
+and the [15 November signed-image record](benchmarks/jail/results/macos-vm-admission-2026-11-15/README.md)
+are retained for provenance.
 
 ## Build and check your host
 

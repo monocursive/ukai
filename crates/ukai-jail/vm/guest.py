@@ -3,6 +3,7 @@
 import base64
 import collections
 import errno
+import fcntl
 import json
 import hashlib
 import struct
@@ -16,6 +17,7 @@ import signal
 import socket
 import stat
 import subprocess
+import termios
 import time
 import threading
 from time import monotonic as managed_clock, monotonic_ns as managed_ns
@@ -41,6 +43,23 @@ EXPORT_WRITE_SECONDS = 20.0
 JOURNAL_DIR = 'guest-journal'
 JOURNAL_SCHEMA = 'ukai.vm.guest-journal/1'
 SECRET_REVOCATION_CONTRACT = 'ukai.vm.secret-revocation/1'
+HOST_VAULT_PROXY_CONTRACT = 'ukai.vm.host-vault-proxy/1'
+POLICY_CARRY_CONTRACT = 'ukai.vm.policy-carry/1'
+PTY_CONTRACT = 'ukai.vm.pty/1'
+ISOLATE_CONTRACT = 'ukai.vm.isolate/1'
+PROXY_VSOCK_PORT = 1025
+LEGACY_WALL_MAX = 300
+WALL_MAX = 86400
+ALLOWED_LIMIT_KEYS = ('pids', 'mem', 'swap', 'cpu', 'storage', 'inodes')
+ALLOWED_TOOLCHAINS = ('rust', 'python', 'node', 'go')
+FORBIDDEN_CARRY_ENV = frozenset({
+    'PATH', 'HOME', 'USER', 'LOGNAME', 'XDG_RUNTIME_DIR', 'UKAI_CONFIG_DIR',
+    'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE',
+    'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'GCONV_PATH',
+    'UKAI_VM_EXTERNAL_PROXY_SOCKET', 'UKAI_VM_EXTERNAL_CA_PEM',
+    'UKAI_VM_EXTERNAL_PLACEHOLDERS', 'UKAI_VM_GATE_PTY',
+})
+HOST_PROXY_ROOT = '/run/ukai-vm/host-proxy'
 CONFIG_DIR = Path(os.environ.get('UKAI_VM_CONFIG_DIR', '/var/lib/ukai-vm/config'))
 NATIVE_CONFIG = guest_program.NATIVE_CONFIG
 WORKSPACE = Path('/home/ukai/workspace')
@@ -596,6 +615,11 @@ try:
         except InterruptedError:
             continue
     os.close(gate)
+    if os.environ.get('UKAI_VM_GATE_PTY') == '1':
+        import fcntl, termios
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        os.environb.pop(b'UKAI_VM_GATE_PTY', None)
     argv = [os.fsencode(value) for value in sys.argv[3:]]
     if not argv[0].startswith(b'/'):
         raise ValueError()
@@ -1129,14 +1153,213 @@ def clear_native_config():
         os.close(parent)
 
 
+def host_proxy_root():
+    return Path(os.environ.get('UKAI_VM_HOST_PROXY_DIR', HOST_PROXY_ROOT))
+
+
+def clear_host_proxy():
+    root = host_proxy_root()
+    try:
+        shutil.rmtree(root)
+    except FileNotFoundError:
+        pass
+    if os.path.lexists(root):
+        raise OSError('the host proxy directory was not removed')
+
+
+def clear_attempt_config():
+    """Removes any per-attempt config.toml staged for policy carry."""
+    path = CONFIG_DIR / 'config.toml'
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
 def clear_attempt_files():
     """Everything one attempt staged outside its directories."""
     clear_secrets()
     clear_launch_profile()
     clear_native_config()
+    clear_host_proxy()
+    clear_attempt_config()
 
 
-def run_command(profile, argv, wall, workspace=None, evidence=None, allow_hosts=(), launch=None, native_program=None, managed_fds=None):
+class VsockProxyForwarder:
+    """Per-attempt guest Unix->vsock proxy forwarder for host-vault-proxy/1.
+
+    Accepts connections from Linux ukai-jail's ExternalProxyRelay on
+    `/run/ukai-vm/host-proxy/proxy.sock` and tunnels raw bytes over AF_VSOCK
+    (CID=2, port=1025) to the macOS host proxy. Raw secrets never enter the
+    guest; only the public CA PEM and `vault:` placeholder env bindings are
+    staged here for the duration of one attempt.
+    """
+    MAX_CONNECTIONS = 128
+
+    def __init__(self, spec, account):
+        self.vsock_port = spec['vsock_port']
+        self.root = host_proxy_root()
+        self.socket_path = self.root / 'proxy.sock'
+        self.ca_path = None
+        self.placeholders_path = None
+        self.stop_event = threading.Event()
+        self.active = 0
+        self.lock = threading.Lock()
+        self.server = None
+        self.thread = None
+        uid, gid = _workload_ids(account)
+        owner = os.geteuid()
+        clear_host_proxy()
+        self.root.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        parent = os.open(self.root.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            level = _private_level(parent, self.root.name, owner, gid)
+            try:
+                os.fchmod(level, 0o750)
+            finally:
+                os.close(level)
+        finally:
+            os.close(parent)
+        ca_pem = spec.get('ca_pem')
+        if ca_pem is not None:
+            ca_file = self.root / 'ca.pem'
+            fd = os.open(ca_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, 'w') as output:
+                output.write(ca_pem)
+            self.ca_path = ca_file
+        env_pairs = spec.get('env') or []
+        if env_pairs:
+            ph_file = self.root / 'placeholders.json'
+            fd = os.open(ph_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+            with os.fdopen(fd, 'w') as output:
+                json.dump(env_pairs, output)
+                os.fchown(fd, owner, gid)
+                os.fchmod(fd, 0o640)
+            self.placeholders_path = ph_file
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(str(self.socket_path))
+        os.chown(self.socket_path, owner, gid)
+        os.chmod(self.socket_path, 0o660)
+        self.server.listen(64)
+        self.server.settimeout(0.1)
+        self.thread = threading.Thread(target=self._serve, name='ukai-vsock-proxy', daemon=True)
+        self.thread.start()
+
+    def _dial_upstream(self):
+        test_sock = os.environ.get('UKAI_VM_TEST_PROXY_UPSTREAM')
+        if test_sock:
+            upstream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            upstream.connect(test_sock)
+            return upstream
+        upstream = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+        upstream.connect((VMADDR_CID_HOST, self.vsock_port))
+        return upstream
+
+    def _pump(self, src, dst):
+        try:
+            while not self.stop_event.is_set():
+                chunk = src.recv(16384)
+                if not chunk:
+                    break
+                dst.sendall(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    def _handle(self, client):
+        upstream = None
+        try:
+            upstream = self._dial_upstream()
+            t1 = threading.Thread(target=self._pump, args=(client, upstream), daemon=True)
+            t2 = threading.Thread(target=self._pump, args=(upstream, client), daemon=True)
+            t1.start(); t2.start()
+            t1.join(); t2.join()
+        except OSError:
+            pass
+        finally:
+            try:
+                client.close()
+            except OSError:
+                pass
+            if upstream is not None:
+                try:
+                    upstream.close()
+                except OSError:
+                    pass
+            with self.lock:
+                self.active -= 1
+
+    def _serve(self):
+        while not self.stop_event.is_set():
+            try:
+                client, _ = self.server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with self.lock:
+                if self.active >= self.MAX_CONNECTIONS:
+                    client.close()
+                    continue
+                self.active += 1
+            threading.Thread(target=self._handle, args=(client,), daemon=True).start()
+
+    def stop(self):
+        self.stop_event.set()
+        if self.server is not None:
+            try:
+                self.server.close()
+            except OSError:
+                pass
+            self.server = None
+        if self.thread is not None:
+            self.thread.join(timeout=1.0)
+            self.thread = None
+
+
+def _stage_attempt_config(policy, account):
+    """Writes per-attempt config.toml when PolicyCarry carries commands or
+    protected_coverage; removed in clear_attempt_files."""
+    if not policy:
+        return
+    commands = policy.get('commands')
+    coverage = policy.get('protected_coverage')
+    has_commands = bool(commands and (commands.get('deny') or commands.get('forbid')))
+    if not has_commands and not coverage:
+        return
+    lines = []
+    if coverage:
+        lines.append('[jail.filesystem]')
+        lines.append(f'protected_coverage = {json.dumps(coverage)}')
+    if has_commands:
+        lines.append('[jail.commands]')
+        if commands.get('deny'):
+            lines.append(f'deny = {json.dumps(commands["deny"])}')
+        if commands.get('forbid'):
+            lines.append(f'forbid = {json.dumps(commands["forbid"])}')
+    CONFIG_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
+    parent = os.open(CONFIG_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            os.unlink('config.toml', dir_fd=parent)
+        except FileNotFoundError:
+            pass
+        fd = os.open('config.toml', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+    finally:
+        os.close(parent)
+    with os.fdopen(fd, 'w') as output:
+        output.write('\n'.join(lines) + '\n')
+        output.flush()
+        os.fchmod(fd, 0o600)
+        os.fchown(fd, account.pw_uid, account.pw_gid)
+
+
+def run_command(profile, argv, wall, workspace=None, evidence=None, allow_hosts=(), launch=None,
+                native_program=None, managed_fds=None, policy=None, pty=None):
     """The jail command one attempt runs, in either mode. The single-run
     `run` op builds exactly this list, and `run2` shares it, so the warm
     design changes nothing about what the jail is asked to do. The paths
@@ -1146,21 +1369,36 @@ def run_command(profile, argv, wall, workspace=None, evidence=None, allow_hosts=
     evidence = EVIDENCE if evidence is None else Path(evidence)
     command = [b'/usr/local/bin/ukai-jail', b'run', b'--profile', profile.encode(),
                b'--workspace', os.fsencode(workspace), b'--receipt', os.fsencode(Path(evidence) / 'jail.json'),
-               b'--limit', f'wall={wall}s'.encode(), b'--limit', b'mem=512MiB',
-               b'--limit', b'swap=0', b'--limit', b'pids=64']
+               b'--limit', f'wall={wall}s'.encode()]
+    if policy is None:
+        command += [b'--limit', b'mem=512MiB', b'--limit', b'swap=0', b'--limit', b'pids=64']
+    else:
+        provided_limits = {}
+        for item in policy.get('limits') or ():
+            provided_limits[item['key']] = item['value']
+        for key, value in provided_limits.items():
+            command += [b'--limit', f'{key}={value}'.encode()]
+        if policy.get('observe') in ('on', 'off'):
+            command += [b'--observe', policy['observe'].encode()]
+        if policy.get('workspace_mode') == 'isolated':
+            command += [b'--isolate']
+        for rel in policy.get('deny_read') or ():
+            command += [b'--deny-read', os.fsencode(rel)]
+        for rel in policy.get('read_only') or ():
+            command += [b'--ro', os.fsencode(rel)]
+        for toolchain in policy.get('toolchains') or ():
+            command += [b'--toolchain', os.fsencode(toolchain)]
+        if pty is not None:
+            command += [b'--terminal', b'auto']
+        else:
+            command += [b'--terminal', b'detach']
     # The build baseline grants only scratch. Explicitly grant
-    # this disposable copy, never the Mac's input directory.
+    # this disposable copy (either staged tmpfs or `--isolate` CoW overlay),
+    # never the Mac's live directory in place.
     if profile == 'build':
         command += [b'--rw', os.fsencode(workspace)]
-    # The agent profile's proxied policy (J18 §6): the guest jail starts
-    # its own qualified Linux proxy and enforces each host rule; an
-    # invalid spelling refuses inside the guest before any workload runs.
     for rule in allow_hosts:
         command += [b'--allow-host', os.fsencode(rule)]
-    # The vaulted launch profile (J18 §6): the controller wrote its TOML
-    # (credential sources at the tmpfs staging root) under the attempt's
-    # config directory; the jail resolves `--launch` from there and its
-    # vault proxy injects the staged values into admitted requests.
     if native_program is not None:
         command += [b'--from-path', b'--launch', native_program['launch_name'].encode(), b'--state', b'attempt']
         if managed_fds is not None:
@@ -1173,6 +1411,104 @@ def run_command(profile, argv, wall, workspace=None, evidence=None, allow_hosts=
     return command
 
 
+def validate_phase3_extensions(request, profile, launch):
+    """Validates optional Phase 3 fields (`policy`, `pty`, `host_proxy`)."""
+    policy = request.get('policy')
+    if policy is not None:
+        if type(policy) is not dict:
+            raise Refusal('invalid_policy')
+        observe = policy.get('observe')
+        if observe is not None and observe not in ('on', 'off'):
+            raise Refusal('invalid_policy')
+        ws_mode = policy.get('workspace_mode')
+        if ws_mode is not None and ws_mode not in ('in_place', 'isolated'):
+            raise Refusal('invalid_policy')
+        cwd = policy.get('cwd')
+        if cwd is not None:
+            if type(cwd) is not str:
+                raise Refusal('invalid_policy')
+            try:
+                relative(cwd)
+            except ValueError:
+                raise Refusal('invalid_policy') from None
+        for key in ('deny_read', 'read_only'):
+            items = policy.get(key) or []
+            if type(items) is not list or len(items) > 256:
+                raise Refusal('invalid_policy')
+            for item in items:
+                if type(item) is not str:
+                    raise Refusal('invalid_policy')
+                try:
+                    relative(item)
+                except ValueError:
+                    raise Refusal('invalid_policy') from None
+        coverage = policy.get('protected_coverage')
+        if coverage is not None and coverage not in ('root_only', 'existing_and_root'):
+            raise Refusal('invalid_policy')
+        limits = policy.get('limits') or []
+        if type(limits) is not list or len(limits) > 16:
+            raise Refusal('invalid_policy')
+        for item in limits:
+            if (type(item) is not dict or item.get('key') not in ALLOWED_LIMIT_KEYS
+                    or type(item.get('value')) is not str or not item['value']
+                    or '\0' in item['value'] or ' ' in item['value']
+                    or len(item['value']) > 64):
+                raise Refusal('invalid_policy')
+        env_items = policy.get('env') or []
+        if type(env_items) is not list or len(env_items) > 128:
+            raise Refusal('invalid_policy')
+        for pair in env_items:
+            if (type(pair) is not list or len(pair) != 2
+                    or type(pair[0]) is not str or type(pair[1]) is not str
+                    or not pair[0] or len(pair[0]) > 128 or len(pair[1]) > 4096
+                    or '\0' in pair[0] or '\0' in pair[1] or '=' in pair[0]
+                    or pair[0] in FORBIDDEN_CARRY_ENV or pair[0].startswith('LD_')):
+                raise Refusal('invalid_policy')
+        commands = policy.get('commands')
+        if commands is not None:
+            if type(commands) is not dict:
+                raise Refusal('invalid_policy')
+            for field in ('deny', 'forbid'):
+                rules = commands.get(field) or []
+                if type(rules) is not list or len(rules) > 128 or any(
+                        type(r) is not str or not r or '\0' in r or len(r) > 512 for r in rules):
+                    raise Refusal('invalid_policy')
+        toolchains = policy.get('toolchains') or []
+        if type(toolchains) is not list or any(t not in ALLOWED_TOOLCHAINS for t in toolchains):
+            raise Refusal('invalid_policy')
+
+    pty = request.get('pty')
+    if pty is not None:
+        if (type(pty) is not dict
+                or type(pty.get('rows')) is not int or type(pty.get('cols')) is not int
+                or not 1 <= pty['rows'] <= 1000 or not 1 <= pty['cols'] <= 1000):
+            raise Refusal('invalid_pty')
+
+    host_proxy = request.get('host_proxy')
+    if host_proxy is not None:
+        if (type(host_proxy) is not dict or profile != 'agent' or launch is not None
+                or host_proxy.get('vsock_port') != PROXY_VSOCK_PORT
+                or host_proxy.get('socket_path') is not None):
+            raise Refusal('invalid_host_proxy')
+        ca_pem = host_proxy.get('ca_pem')
+        if ca_pem is not None:
+            if (type(ca_pem) is not str or len(ca_pem) > 65536
+                    or '-----BEGIN CERTIFICATE-----' not in ca_pem
+                    or 'PRIVATE KEY' in ca_pem):
+                raise Refusal('invalid_host_proxy')
+        env_items = host_proxy.get('env') or []
+        if type(env_items) is not list or len(env_items) > 64:
+            raise Refusal('invalid_host_proxy')
+        for pair in env_items:
+            if (type(pair) is not list or len(pair) != 2
+                    or type(pair[0]) is not str or type(pair[1]) is not str
+                    or not pair[0] or not pair[1].startswith('vault:')
+                    or '\0' in pair[0] or '\0' in pair[1]
+                    or pair[0] in FORBIDDEN_CARRY_ENV or pair[0].startswith('LD_')):
+                raise Refusal('invalid_host_proxy')
+    return policy, pty, host_proxy
+
+
 def validate_run(request, live_share):
     """One verdict for the `run` and `run2` requests (review 2026-11-03 M2:
     the warm op lacked the build-on-live-share refusal). Returns the
@@ -1180,7 +1516,9 @@ def validate_run(request, live_share):
     [`Refusal`] naming the poweroff reason."""
     profile = request.get('profile')
     wall = request.get('wall_seconds')
-    if type(profile) is not str or profile not in GUEST_PROFILES or type(wall) is not int or not 1 <= wall <= 300:
+    policy = request.get('policy')
+    wall_max = WALL_MAX if policy is not None else LEGACY_WALL_MAX
+    if type(profile) is not str or profile not in GUEST_PROFILES or type(wall) is not int or not 1 <= wall <= wall_max:
         raise Refusal('invalid_policy')
     launch = request.get('launch')
     if launch is not None and (not valid_launch_name(launch) or profile != 'agent'):
@@ -1189,10 +1527,11 @@ def validate_run(request, live_share):
     if type(allow_hosts) is not list or (allow_hosts and profile != 'agent') or any(
             type(rule) is not str or not rule or '\0' in rule or ' ' in rule for rule in allow_hosts):
         raise Refusal('invalid_proxy_policy')
-    if profile == 'build' and live_share:
+    isolated = isinstance(policy, dict) and policy.get('workspace_mode') == 'isolated'
+    if profile == 'build' and live_share and not isolated:
         # The build profile's disposable-copy grant has no protected
-        # segments; on a live share that would expose the operator's real
-        # .git (measured, run 2 of the 2026-11-02 K109 evidence).
+        # segments; on a writable live share that would expose the operator's
+        # real .git. Isolated mode mounts read-only + CoW overlay.
         raise Refusal('live_share_requires_protected_profile')
     encoded = request.get('argv')
     try:
@@ -1206,15 +1545,28 @@ def validate_run(request, live_share):
     return profile, wall, argv, allow_hosts, launch
 
 
-def attempt_environment(account, native_entry=None):
+def attempt_environment(account, native_entry=None, policy=None, proxy_forwarder=None, pty=None):
     """The environment one guest jail runs under, in either mode."""
-    return {'HOME': account.pw_dir, 'USER': 'ukai', 'LOGNAME': 'ukai',
-            'PATH': ((native_entry['install_root'] + ':') if native_entry else '') + '/usr/local/bin:/usr/bin:/bin',
-            'LANG': 'C.UTF-8',
-            'XDG_RUNTIME_DIR': f'/run/user/{account.pw_uid}',
-            # The controller stages the vaulted launch profile (if any) under
-            # this directory; the jail resolves `--launch` from it.
-            'UKAI_CONFIG_DIR': str(NATIVE_CONFIG if native_entry else CONFIG_DIR)}
+    env = {'HOME': account.pw_dir, 'USER': 'ukai', 'LOGNAME': 'ukai',
+           'PATH': ((native_entry['install_root'] + ':') if native_entry else '') + '/usr/local/bin:/usr/bin:/bin',
+           'XDG_RUNTIME_DIR': f'/run/user/{account.pw_uid}',
+           # The controller stages the vaulted launch profile (if any) under
+           # this directory; the jail resolves `--launch` from it.
+           'UKAI_CONFIG_DIR': str(NATIVE_CONFIG if native_entry else CONFIG_DIR)}
+    if policy is None:
+        env['LANG'] = 'C.UTF-8'
+    else:
+        for name, value in policy.get('env') or ():
+            env[name] = value
+    if proxy_forwarder is not None:
+        env['UKAI_VM_EXTERNAL_PROXY_SOCKET'] = str(proxy_forwarder.socket_path)
+        if proxy_forwarder.ca_path is not None:
+            env['UKAI_VM_EXTERNAL_CA_PEM'] = str(proxy_forwarder.ca_path)
+        if proxy_forwarder.placeholders_path is not None:
+            env['UKAI_VM_EXTERNAL_PLACEHOLDERS'] = str(proxy_forwarder.placeholders_path)
+    if pty is not None:
+        env['UKAI_VM_GATE_PTY'] = '1'
+    return env
 
 
 def receipt_binding(request, receipt, guest_boot_id, native_entry=None):
@@ -1452,7 +1804,77 @@ def export_outputs(send, in_session, run_request, guest_boot_id, data_dir=None, 
             send({'event': 'file', 'group': 'evidence', 'path': 'sampled-exposure.json',
                   'executable': False, 'data': base64.b64encode(sampled_exposure).decode()})
             binding['sampled_exposure_sha256'] = hashlib.sha256(sampled_exposure).hexdigest()
+    isolated = (isinstance(run_request, dict)
+                and isinstance(run_request.get('policy'), dict)
+                and run_request['policy'].get('workspace_mode') == 'isolated')
+    if isolated and receipt_bytes is not None and data_dir is not None:
+        for path, executable, payload in overlay_export(receipt_bytes, data_dir):
+            count += 1
+            total += len(payload)
+            if count > MAX_FILES or total > MAX_BYTES or len(payload) > MAX_FILE:
+                raise Refusal('export_limit')
+            send({'event': 'file', 'group': 'overlay', 'path': path,
+                  'executable': executable, 'data': base64.b64encode(payload).decode()})
     return binding
+
+
+def overlay_export(receipt_bytes, data_dir):
+    """Export `--isolate` overlay artifacts (`overlay.json`, `overlay.patch`,
+    and regular files under `overlay/upper/`) anchored without following links."""
+    receipt = json.loads(receipt_bytes)
+    attempt = receipt.get('attempt_id')
+    if type(attempt) is not str or re.fullmatch(
+            r'att_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',
+            attempt) is None:
+        return []
+    attempt_root = Path(data_dir) / 'attempts' / attempt
+    if not attempt_root.is_absolute():
+        return []
+    files = []
+    for name in ('overlay.json', 'overlay.patch'):
+        target = attempt_root / name
+        try:
+            fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise Refusal('export_unreadable') from None
+        with os.fdopen(fd, 'rb') as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE:
+                raise Refusal('export_limit' if info.st_size > MAX_FILE else 'export_nonregular')
+            payload = source.read(MAX_FILE + 1)
+            if len(payload) != info.st_size:
+                raise Refusal('export_limit')
+        files.append((name, False, payload))
+    upper_root = attempt_root / 'overlay' / 'upper'
+    if upper_root.is_dir() and not upper_root.is_symlink():
+        for directory, dirs, names in os.walk(upper_root, followlinks=False):
+            dirs[:] = [d for d in dirs if not (Path(directory) / d).is_symlink()]
+            for name in names:
+                path = Path(directory) / name
+                try:
+                    info = os.lstat(path)
+                except OSError:
+                    continue
+                # Skip overlayfs whiteouts (char dev 0,0) and symlinks;
+                # overlay.json records deletions and symlink metadata directly.
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                try:
+                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                except OSError:
+                    raise Refusal('export_unreadable') from None
+                with os.fdopen(fd, 'rb') as source:
+                    finfo = os.fstat(source.fileno())
+                    if not stat.S_ISREG(finfo.st_mode) or finfo.st_size > MAX_FILE:
+                        raise Refusal('export_limit')
+                    payload = source.read(MAX_FILE + 1)
+                    if len(payload) != finfo.st_size:
+                        raise Refusal('export_limit')
+                rel = 'upper/' + path.relative_to(upper_root).as_posix()
+                files.append((rel, bool(finfo.st_mode & 0o111), payload))
+    return files
 
 
 def retain_sampled_exposure(monitor, request, guest_boot_id, native_entry, managed_gate=None):
@@ -1806,9 +2228,24 @@ def main():
     protected_values = []
     exposure_monitor = None
     managed = None
+    proxy_forwarder = None
+    pty_master = None
     guest_boot_id = (PROC_ROOT / 'sys/kernel/random/boot_id').read_text().strip()
 
     def shutdown(reason):
+        nonlocal proxy_forwarder, pty_master
+        if proxy_forwarder is not None:
+            try:
+                proxy_forwarder.stop()
+            except Exception:
+                pass
+            proxy_forwarder = None
+        if pty_master is not None:
+            try:
+                os.close(pty_master)
+            except OSError:
+                pass
+            pty_master = None
         if managed is not None:
             try:
                 managed.stop()
@@ -1825,8 +2262,14 @@ def main():
         each bounded, each failure a named poweroff rather than a starved
         watchdog. Returns the stop's report (stop_attempt), which `done`
         carries."""
-        nonlocal exposure_monitor
+        nonlocal exposure_monitor, proxy_forwarder
         report = None
+        if proxy_forwarder is not None:
+            try:
+                proxy_forwarder.stop()
+            except Exception:
+                pass
+            proxy_forwarder = None
         if managed is not None:
             try:
                 managed.stop(normal)
@@ -1855,7 +2298,14 @@ def main():
     def discard_attempt():
         """Closes one attempt's streams and counters, after its tree has
         been ended: the next attempt stages from scratch."""
-        nonlocal process, stream_count, uploaded, files, output_bytes, wall_deadline, exposure_monitor, managed
+        nonlocal process, stream_count, uploaded, files, output_bytes, wall_deadline
+        nonlocal exposure_monitor, managed, proxy_forwarder, pty_master
+        if proxy_forwarder is not None:
+            try:
+                proxy_forwarder.stop()
+            except Exception:
+                pass
+            proxy_forwarder = None
         if exposure_monitor is not None:
             try:
                 exposure_monitor.discard()
@@ -1866,7 +2316,14 @@ def main():
         for key in list(selector.get_map().values()):
             if key.data != 'control':
                 selector.unregister(key.fileobj)
-                key.fileobj.close()
+                if key.data == 'pty_master':
+                    try:
+                        os.close(key.fileobj)
+                    except OSError:
+                        pass
+                else:
+                    key.fileobj.close()
+        pty_master = None
         if managed is not None:
             managed.close()
             managed = None
@@ -1877,13 +2334,17 @@ def main():
 
     def start(request):
         """Starts the jail for a validated `run` or `run2` request."""
-        nonlocal process, stream_count, wall_deadline, attempt_started, native_entry, exposure_monitor, managed
+        nonlocal process, stream_count, wall_deadline, attempt_started, native_entry
+        nonlocal exposure_monitor, managed, proxy_forwarder, pty_master
         profile, wall, argv, allow_hosts, launch = validate_run(request, WORKSPACE == SHARE_MOUNT)
+        policy, pty, host_proxy = validate_phase3_extensions(request, profile, launch)
+        if host_proxy is not None and staged_secrets:
+            raise Refusal('invalid_host_proxy')
         native = request.get('native_program')
         if native is not None or native_intent is not None:
             try:
                 if (set(request) - {'op', 'attempt_id', 'boot_id', 'profile', 'wall_seconds', 'argv',
-                                    'allow_hosts', 'launch', 'native_program'}
+                                    'allow_hosts', 'launch', 'native_program', 'policy', 'pty', 'host_proxy'}
                         or native != native_intent or native is None or profile != 'agent'
                         or launch is not None or globals()['launch_toml'] is not None
                         or set(staged_secrets) != {native['selected_credential_id']}):
@@ -1907,7 +2368,20 @@ def main():
                         or staged_secret_identity(native['selected_credential_id'], active_secrets)
                            != staged_secrets[native['selected_credential_id']]):
                     raise ValueError('native source generation changed')
-        env = attempt_environment(account, native_entry if native is not None else None)
+        if host_proxy is not None:
+            proxy_forwarder = VsockProxyForwarder(host_proxy, account)
+        if policy is not None:
+            try:
+                _stage_attempt_config(policy, account)
+            except OSError:
+                raise Refusal('config_unstageable') from None
+        env = attempt_environment(
+            account,
+            native_entry if native is not None else None,
+            policy=policy,
+            proxy_forwarder=proxy_forwarder,
+            pty=pty,
+        )
         if launch is not None:
             try:
                 _stage_launch_profile(launch, account)
@@ -1916,17 +2390,35 @@ def main():
                 # unwritable directory: never written through.
                 raise Refusal('launch_profile_unstageable') from None
         attempt_cgroup = prepare_attempt_cgroup(account)
+        run_cwd = WORKSPACE
+        if policy is not None and policy.get('cwd'):
+            run_cwd = WORKSPACE.joinpath(*relative(policy['cwd']))
+        slave_fd = None
+        master_fd = None
         try:
             if native is not None:
                 managed = ManagedNativeGate(account, request, native_entry, native_catalog, infrastructure,
                                             guest_boot_id, protected_values, source_check)
-            command = run_command(profile, argv, wall, allow_hosts=allow_hosts, launch=launch, native_program=native,
-                                  managed_fds=None if managed is None else managed.pass_fds)
+            command = run_command(profile, argv, wall, allow_hosts=allow_hosts, launch=launch,
+                                  native_program=native,
+                                  managed_fds=None if managed is None else managed.pass_fds,
+                                  policy=policy, pty=pty)
+            if pty is not None:
+                master_fd, slave_fd = os.openpty()
+                os.fchown(slave_fd, account.pw_uid, account.pw_gid)
+                os.fchmod(slave_fd, 0o600)
+                fcntl.ioctl(slave_fd, termios.TIOCSWINSZ,
+                            struct.pack('HHHH', pty['rows'], pty['cols'], 0, 0))
             with AttemptGate() as gate:
-                process = subprocess.Popen(gate.command(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, cwd=WORKSPACE, env=env, close_fds=True,
-                                           pass_fds=(gate.reader,) + (() if managed is None else managed.pass_fds), user=account.pw_uid,
-                                           group=account.pw_gid, extra_groups=[])
+                stdio = (dict(stdin=slave_fd, stdout=slave_fd, stderr=slave_fd)
+                         if slave_fd is not None
+                         else dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+                process = subprocess.Popen(gate.command(command), cwd=run_cwd, env=env, close_fds=True,
+                                           pass_fds=(gate.reader,) + (() if managed is None else managed.pass_fds),
+                                           user=account.pw_uid, group=account.pw_gid, extra_groups=[], **stdio)
+                if slave_fd is not None:
+                    os.close(slave_fd)
+                    slave_fd = None
                 gate.attach(process)
                 move_into_attempt_cgroup(attempt_cgroup, process.pid)
                 if managed is not None:
@@ -1935,13 +2427,30 @@ def main():
                     protected_values.clear()
                 gate.release()
                 attempt_started = True
-                for stream, name in [(process.stdout, 'stdout'), (process.stderr, 'stderr')]:
-                    selector.register(stream, selectors.EVENT_READ, name)
-                stream_count = 2
+                if master_fd is not None:
+                    pty_master = master_fd
+                    master_fd = None
+                    os.set_blocking(pty_master, False)
+                    selector.register(pty_master, selectors.EVENT_READ, 'pty_master')
+                    stream_count = 1
+                else:
+                    for stream, name in [(process.stdout, 'stdout'), (process.stderr, 'stderr')]:
+                        selector.register(stream, selectors.EVENT_READ, name)
+                    stream_count = 2
                 wall_deadline = clock() + wall + 10
                 audit('running', supervisor_pid=process.pid)
                 send({'event': 'running', 'supervisor_pid': process.pid})
         except BaseException:
+            if slave_fd is not None:
+                os.close(slave_fd)
+            if master_fd is not None:
+                os.close(master_fd)
+            if proxy_forwarder is not None:
+                try:
+                    proxy_forwarder.stop()
+                except Exception:
+                    pass
+                proxy_forwarder = None
             if managed is not None:
                 try:
                     managed.stop()
@@ -1972,6 +2481,31 @@ def main():
                 if not data:
                     selector.unregister(key.fileobj)
                     key.fileobj.close()
+                continue
+            if key.data == 'pty_master':
+                try:
+                    data = os.read(key.fd, 16384)
+                except BlockingIOError:
+                    continue
+                except OSError as error:
+                    if error.errno == errno.EIO:
+                        data = b''
+                    else:
+                        raise
+                if data:
+                    output_bytes += len(data)
+                    if output_bytes > MAX_BYTES:
+                        shutdown('output_limit')
+                    send({'event': 'stdout', 'data': base64.b64encode(data).decode()})
+                else:
+                    selector.unregister(key.fileobj)
+                    try:
+                        os.close(key.fileobj)
+                    except OSError:
+                        pass
+                    if pty_master == key.fileobj:
+                        pty_master = None
+                    stream_count -= 1
                 continue
             if key.data != 'control':
                 data = os.read(key.fd, 16384)
@@ -2088,8 +2622,14 @@ def main():
                             native_catalog = guest_program.verify_catalog(notify=notify)
                         except (OSError, ValueError, TypeError, KeyError):
                             raise Refusal('native_catalog_invalid') from None
-                        contracts = {'secret_revocation': SECRET_REVOCATION_CONTRACT,
-                                     'journal_export': JOURNAL_SCHEMA}
+                        contracts = {
+                            'secret_revocation': SECRET_REVOCATION_CONTRACT,
+                            'journal_export': JOURNAL_SCHEMA,
+                            'host_vault_proxy': HOST_VAULT_PROXY_CONTRACT,
+                            'policy_carry': POLICY_CARRY_CONTRACT,
+                            'pty': PTY_CONTRACT,
+                            'isolate': ISOLATE_CONTRACT,
+                        }
                         extra = {}
                         if native_catalog is not None:
                             contracts['native_program'] = guest_program.CONTRACT
@@ -2139,6 +2679,35 @@ def main():
                             managed.refuse('cancelled')
                         revoke_secrets(ids, staged_secrets, revoked_secrets, active_secrets)
                         send({'event': 'secrets_revoked', 'ids': ids})
+                    elif op == 'stdin' and in_session and process is not None and pty_master is not None:
+                        raw = request.get('data')
+                        if type(raw) is not str:
+                            shutdown('invalid_stdin')
+                        try:
+                            payload = base64.b64decode(raw, validate=True)
+                        except ValueError:
+                            shutdown('invalid_stdin')
+                        offset = 0
+                        while offset < len(payload):
+                            try:
+                                written = os.write(pty_master, payload[offset:])
+                                if written <= 0:
+                                    break
+                                offset += written
+                            except BlockingIOError:
+                                time.sleep(0.002)
+                            except OSError:
+                                break
+                    elif op == 'resize' and in_session and process is not None and pty_master is not None:
+                        rows, cols = request.get('rows'), request.get('cols')
+                        if (type(rows) is not int or type(cols) is not int
+                                or not 1 <= rows <= 1000 or not 1 <= cols <= 1000):
+                            shutdown('invalid_resize')
+                        try:
+                            fcntl.ioctl(pty_master, termios.TIOCSWINSZ,
+                                        struct.pack('HHHH', rows, cols, 0, 0))
+                        except OSError:
+                            pass
                     elif op == 'cancel2' and in_session:
                         # The attempt lease's end-of-file reached the host's
                         # ukai-vm, which passes the cancellation on. The

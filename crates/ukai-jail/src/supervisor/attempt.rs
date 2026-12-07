@@ -1188,6 +1188,11 @@ impl<'a> Attempt<'a> {
         if settled
             && self.plan.resolved.snapshot.filesystem.workspace_mode
                 == crate::policy::WorkspaceMode::Isolated
+            && !self
+                .attempt_dir
+                .root()
+                .join(crate::overlay::OVERLAY_MANIFEST_NAME)
+                .is_file()
             && let Err(error) = crate::overlay::finalize_attempt(
                 self.attempt_dir.root(),
                 &self.record.attempt_id,

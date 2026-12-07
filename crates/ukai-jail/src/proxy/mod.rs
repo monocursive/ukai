@@ -59,7 +59,6 @@ pub use event::proxy_event;
 pub use resolve::{
     FixtureAnswer, FixtureResolver, Lookup, ResolveError, Resolver, SystemResolver, absolute_name,
 };
-#[cfg(any(target_os = "linux", test))]
 pub(crate) use server::start_with_vault;
 pub use server::{ProxyHandle, start};
 /// The mount preparation reserves descriptors the same way the proxy does.

@@ -74,6 +74,7 @@ fence_for() {
 
 if [ "$(get_fact mode)" = launch ]; then what="launch $UKAI_ACTION_LAUNCH"; else what="profile $UKAI_ACTION_PROFILE"; fi
 summary_md=$dir/summary.md
+ov_sha=
 {
     printf '### ukai-jail (%s)\n\n' "$what"
     if [ "$summary_ok" = true ]; then
@@ -89,7 +90,7 @@ summary_md=$dir/summary.md
     fi
     printf '%s\n' "$host_line"
     if [ -f "$artifact/overlay.json" ]; then
-        ov_status= ov_sha= ov_added=0 ov_mod=0 ov_del=0 ov_blocked= ov_sensitive=
+        ov_status= ov_added=0 ov_mod=0 ov_del=0 ov_blocked= ov_sensitive=
         while IFS='=' read -r k v; do
             case "$k" in
                 status) ov_status=$v ;;
@@ -165,10 +166,7 @@ fi
 if [ -f "$artifact/overlay.patch" ]; then
     set_output patch-path "$artifact/overlay.patch"
 fi
-if [ -f "$artifact/overlay.json" ]; then
-    ov_sha=$(python3 -I "$FACTS_PY" overlay "$artifact/overlay.json" 2>/dev/null | awk -F= '$1 == "patch_sha256" {print $2}')
-    [ -z "$ov_sha" ] || set_output patch-sha256 "$ov_sha"
-fi
+[ -z "$ov_sha" ] || set_output patch-sha256 "$ov_sha"
 set_output attempt-id "$attempt"
 set_output settled "$settled"
 set_output artifact-dir "$artifact"

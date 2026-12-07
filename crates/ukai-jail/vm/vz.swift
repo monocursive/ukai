@@ -1,11 +1,126 @@
-// Experimental Linux VM transport. A run attaches no host directory unless
-// the caller names the live workspace share (one writable virtio-fs device,
-// the final argument), and no IP network unless UKAI_VM_GUEST_NAT=1 (the
-// serve's --guest-nat). Bootstrap attaches NAT and never a share. The guest
-// lease is driven by the calling process.
+// Warm Linux microVM transport. A run attaches no host directory unless
+// the caller names the live workspace share (one virtio-fs device, writable
+// by default or read-only when UKAI_VM_SHARE_RO=1 for --isolate), and no IP
+// network unless UKAI_VM_GUEST_NAT=1 (the serve's --guest-nat). When
+// UKAI_VM_PROXY_SOCKET is set in run mode, the host listens on vsock port
+// 1025 and relays guest proxy streams directly to the macOS host proxy Unix
+// socket without exposing any IP network to the guest. Bootstrap attaches NAT
+// and never a share or proxy listener. The guest lease is driven by the
+// calling process.
 import Foundation
 import Virtualization
 import Darwin
+
+private let proxyVsockPort: UInt32 = 1025
+private let maxProxyRelays = 128
+
+private func connectUnixSocket(path: String) -> Int32 {
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return -1 }
+    var addr = sockaddr_un()
+    addr.sun_family = sa_family_t(AF_UNIX)
+    let pathBytes = Array(path.utf8)
+    let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+    guard pathBytes.count < maxLen else {
+        close(fd)
+        return -1
+    }
+    withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+        for (index, byte) in pathBytes.enumerated() {
+            raw[index] = byte
+        }
+        raw[pathBytes.count] = 0
+    }
+    let result = withUnsafePointer(to: &addr) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+            connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    if result != 0 {
+        close(fd)
+        return -1
+    }
+    return fd
+}
+
+private func pumpBytes(from srcFd: Int32, to dstFd: Int32) {
+    var buffer = [UInt8](repeating: 0, count: 16384)
+    while true {
+        let count = read(srcFd, &buffer, buffer.count)
+        if count <= 0 {
+            if count < 0 && errno == EINTR { continue }
+            break
+        }
+        var offset = 0
+        while offset < count {
+            let written = buffer.withUnsafeBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return write(dstFd, base.advanced(by: offset), count - offset)
+            }
+            if written <= 0 {
+                if written < 0 && errno == EINTR { continue }
+                return
+            }
+            offset += written
+        }
+    }
+    _ = shutdown(dstFd, SHUT_WR)
+}
+
+final class ProxySocketDelegate: NSObject, VZVirtioSocketListenerDelegate {
+    private let targetSocketPath: String
+    private let lock = NSLock()
+    private var activeRelays = 0
+
+    init(targetSocketPath: String) {
+        self.targetSocketPath = targetSocketPath
+        super.init()
+    }
+
+    func listener(
+        _ listener: VZVirtioSocketListener,
+        shouldAcceptNewConnection connection: VZVirtioSocketConnection,
+        from socketDevice: VZVirtioSocketDevice
+    ) -> Bool {
+        lock.lock()
+        if activeRelays >= maxProxyRelays {
+            lock.unlock()
+            return false
+        }
+        activeRelays += 1
+        lock.unlock()
+
+        let unixFd = connectUnixSocket(path: targetSocketPath)
+        guard unixFd >= 0 else {
+            lock.lock()
+            activeRelays -= 1
+            lock.unlock()
+            return false
+        }
+
+        let vsockFd = connection.fileDescriptor
+        let group = DispatchGroup()
+        let queue = DispatchQueue.global(qos: .userInitiated)
+        group.enter()
+        queue.async {
+            pumpBytes(from: vsockFd, to: unixFd)
+            group.leave()
+        }
+        group.enter()
+        queue.async {
+            pumpBytes(from: unixFd, to: vsockFd)
+            group.leave()
+        }
+        group.notify(queue: queue) {
+            close(unixFd)
+            connection.close()
+            self.lock.lock()
+            self.activeRelays -= 1
+            self.lock.unlock()
+        }
+        return true
+    }
+}
 
 func diskAttachment(url: URL, readOnly: Bool) throws -> VZDiskImageStorageDeviceAttachment {
     // Linux virtio disks need explicit host caching to avoid the corruption
@@ -23,6 +138,8 @@ func event(_ value: [String: Any]) {
 final class Runner: NSObject, VZVirtualMachineDelegate {
     var vm: VZVirtualMachine!
     var connection: VZVirtioSocketConnection?
+    var proxyListener: VZVirtioSocketListener?
+    var proxyDelegate: ProxySocketDelegate?
     var inputSource: DispatchSourceRead?
     var socketSource: DispatchSourceRead?
     var custodySource: DispatchSourceRead?
@@ -31,6 +148,7 @@ final class Runner: NSObject, VZVirtualMachineDelegate {
     var stopping = false
     var started = Date()
     let bootstrap: Bool
+    let proxySocketPath: String?
 
     init(arguments: [String]) throws {
         // The optional final argument attaches the live workspace share
@@ -46,6 +164,7 @@ final class Runner: NSObject, VZVirtualMachineDelegate {
             throw NSError(domain: "Usage: vz DISK SEED NVRAM CONSOLE bootstrap|run [CUSTODY_FD] [SHARE_DIR]", code: 2)
         }
         bootstrap = arguments[4] == "bootstrap"
+        proxySocketPath = bootstrap ? nil : ProcessInfo.processInfo.environment["UKAI_VM_PROXY_SOCKET"]
         super.init()
         let config = VZVirtualMachineConfiguration()
         config.cpuCount = 2
@@ -79,9 +198,10 @@ final class Runner: NSObject, VZVirtualMachineDelegate {
             config.networkDevices = [network]
         }
         if let share = shareDir {
+            let shareReadOnly = ProcessInfo.processInfo.environment["UKAI_VM_SHARE_RO"] == "1"
             let directory = VZVirtioFileSystemDeviceConfiguration(tag: "workspace")
             directory.share = VZSingleDirectoryShare(
-                directory: VZSharedDirectory(url: URL(fileURLWithPath: share), readOnly: false))
+                directory: VZSharedDirectory(url: URL(fileURLWithPath: share), readOnly: shareReadOnly))
             config.directorySharingDevices = [directory]
         }
         try config.validate()
@@ -152,6 +272,15 @@ final class Runner: NSObject, VZVirtualMachineDelegate {
             switch result {
             case .failure(let error): event(["event": "error", "error": String(describing: error)]); exit(125)
             case .success:
+                if let path = self.proxySocketPath, !path.isEmpty {
+                    let device = self.vm.socketDevices[0] as! VZVirtioSocketDevice
+                    let delegate = ProxySocketDelegate(targetSocketPath: path)
+                    let listener = VZVirtioSocketListener()
+                    listener.delegate = delegate
+                    device.setSocketListener(listener, forPort: proxyVsockPort)
+                    self.proxyDelegate = delegate
+                    self.proxyListener = listener
+                }
                 event(["event": "booted", "pid": getpid(), "network": self.bootstrap])
                 self.connect()
             }

@@ -369,7 +369,7 @@ class BuildTests(unittest.TestCase):
     def test_the_build_inputs_are_build_provenance_rs_list(self):
         inputs = package.build_inputs()
         self.assertEqual(inputs[0], 'crates/ukai-jail/src')
-        self.assertEqual(len(inputs), 48)
+        self.assertEqual(len(inputs), 36)
         for name in ('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/ukai-jail/build.rs',
                      'docs/specs/jail-v1/network-addresses.json'):
             self.assertIn(name, inputs)

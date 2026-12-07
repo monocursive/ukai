@@ -387,7 +387,11 @@ fn discover_rust(
                     ro_set.insert(canon_settings.clone());
                     parse_rustup_default_toolchain(&canon_settings)
                 });
-            active_toolchain_bin = select_rustup_toolchain_bin(&canon_tc, default_tc.as_deref());
+            let workspace_tc = parse_workspace_rust_toolchain(ctx.workspace);
+            active_toolchain_bin = workspace_tc
+                .as_deref()
+                .and_then(|ch| select_rustup_toolchain_bin(&canon_tc, Some(ch)))
+                .or_else(|| select_rustup_toolchain_bin(&canon_tc, default_tc.as_deref()));
             if let Some(binding) = native_env("RUSTUP_HOME", &canon_rh) {
                 env_bindings.push(binding);
             }
@@ -403,6 +407,50 @@ fn discover_rust(
     env_bindings.push(scratch_env("CARGO_HOME", "ukai-cache/cargo"));
 }
 
+/// Reads the requested channel from `<workspace>/rust-toolchain.toml` or legacy
+/// `<workspace>/rust-toolchain` (no symlink follow, bounded read).
+fn parse_workspace_rust_toolchain(workspace: &Path) -> Option<String> {
+    let valid_channel = |name: &str| {
+        let trimmed = name.trim();
+        !trimmed.is_empty()
+            && !trimmed.contains('/')
+            && !trimmed.contains("..")
+            && !trimmed.chars().any(char::is_control)
+    };
+    if let Ok(Some(bytes)) = crate::state::read_capped(&workspace.join("rust-toolchain.toml"), 16 * 1024)
+        && let Ok(text) = std::str::from_utf8(&bytes)
+        && let Ok(table) = toml::from_str::<toml::Table>(text)
+        && let Some(channel) = table
+            .get("toolchain")
+            .and_then(toml::Value::as_table)
+            .and_then(|tc| tc.get("channel"))
+            .and_then(toml::Value::as_str)
+        && valid_channel(channel)
+    {
+        return Some(channel.trim().to_owned());
+    }
+    if let Ok(Some(bytes)) = crate::state::read_capped(&workspace.join("rust-toolchain"), 16 * 1024)
+        && let Ok(text) = std::str::from_utf8(&bytes)
+    {
+        if let Ok(table) = toml::from_str::<toml::Table>(text)
+            && let Some(channel) = table
+                .get("toolchain")
+                .and_then(toml::Value::as_table)
+                .and_then(|tc| tc.get("channel"))
+                .and_then(toml::Value::as_str)
+            && valid_channel(channel)
+        {
+            return Some(channel.trim().to_owned());
+        }
+        if let Some(first_line) = text.lines().next()
+            && valid_channel(first_line)
+        {
+            return Some(first_line.trim().to_owned());
+        }
+    }
+    None
+}
+
 /// Reads `default_toolchain = "..."` from a trusted `~/.rustup/settings.toml`.
 fn parse_rustup_default_toolchain(settings_path: &Path) -> Option<String> {
     let text = fs::read_to_string(settings_path).ok()?;
@@ -415,12 +463,31 @@ fn parse_rustup_default_toolchain(settings_path: &Path) -> Option<String> {
 }
 
 /// Picks the active toolchain's `bin/` directory under `~/.rustup/toolchains`.
-fn select_rustup_toolchain_bin(toolchains_dir: &Path, default_tc: Option<&str>) -> Option<PathBuf> {
-    if let Some(name) = default_tc {
-        let candidate = toolchains_dir.join(name).join("bin");
-        if candidate.join("rustc").is_file() {
-            return Some(candidate);
+/// Matches an exact directory name first, then `<channel>-*` (e.g. `1.98.1`
+/// matching `1.98.1-x86_64-unknown-linux-gnu`), then deterministic fallback.
+fn select_rustup_toolchain_bin(toolchains_dir: &Path, wanted: Option<&str>) -> Option<PathBuf> {
+    if let Some(name) = wanted {
+        let exact = toolchains_dir.join(name).join("bin");
+        if exact.join("rustc").is_file() {
+            return Some(exact);
         }
+        let prefix = format!("{name}-");
+        let mut prefix_matches: Vec<PathBuf> = fs::read_dir(toolchains_dir)
+            .ok()?
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|dir_name| dir_name.starts_with(&prefix))
+            })
+            .map(|e| e.path().join("bin"))
+            .filter(|bin| bin.join("rustc").is_file())
+            .collect();
+        prefix_matches.sort();
+        if let Some(matched) = prefix_matches.into_iter().next() {
+            return Some(matched);
+        }
+        return None;
     }
     // Fallback: pick a sorted deterministic toolchain dir containing `bin/rustc`.
     let mut entries: Vec<PathBuf> = fs::read_dir(toolchains_dir)
@@ -585,7 +652,9 @@ fn is_broad_user_container(path: &Path, home: Option<&Path>) -> bool {
     if path == canon_home || canon_home.starts_with(path) {
         return true;
     }
-    for container in [".cargo", ".local", ".config", ".cache", ".rustup"] {
+    for container in [
+        ".cargo", ".local", ".config", ".cache", ".rustup", ".bun", ".npm", ".volta",
+    ] {
         if path == canon_home.join(container) {
             return true;
         }
@@ -620,10 +689,12 @@ fn is_safe_ro_common(path: &Path, ctx: &DiscoveryContext<'_>) -> bool {
     if path.starts_with(&canon_ws) || canon_ws.starts_with(path) {
         return false;
     }
-    if path.starts_with(ctx.config_dir)
-        || ctx.config_dir.starts_with(path)
-        || path.starts_with(ctx.data_dir)
-        || ctx.data_dir.starts_with(path)
+    let canon_cfg = fs::canonicalize(ctx.config_dir).unwrap_or_else(|_| ctx.config_dir.to_path_buf());
+    let canon_data = fs::canonicalize(ctx.data_dir).unwrap_or_else(|_| ctx.data_dir.to_path_buf());
+    if path.starts_with(&canon_cfg)
+        || canon_cfg.starts_with(path)
+        || path.starts_with(&canon_data)
+        || canon_data.starts_with(path)
     {
         return false;
     }
@@ -633,20 +704,21 @@ fn is_safe_ro_common(path: &Path, ctx: &DiscoveryContext<'_>) -> bool {
             return false;
         }
     }
+    if crate::state::check_state_ancestors(path).is_err() {
+        return false;
+    }
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
     let uid = meta.uid();
+    let gid = meta.gid();
     let euid = crate::state::effective_uid();
     if uid != 0 && uid != euid {
         return false;
     }
-    let mode = meta.mode();
-    // Never mount world-writable directories/files; for user-owned roots also refuse group-writable.
-    if mode & 0o002 != 0 {
-        return false;
-    }
-    if uid != 0 && mode & 0o020 != 0 {
+    // Reject world-writable or shared-group-writable roots while accepting
+    // Ubuntu/Debian/Fedora default 0775 user-private-group directories.
+    if crate::state::writable_by_others(meta.mode(), uid, gid) {
         return false;
     }
     true
@@ -866,6 +938,67 @@ mod tests {
             resolved.read_only_roots.is_empty(),
             "unsafe roots must never be granted: {:?}",
             resolved.read_only_roots
+        );
+    }
+
+    #[test]
+    fn workspace_rust_toolchain_toml_and_bun_container_guard() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        let cfg = tmp.path().join("cfg");
+        let data = tmp.path().join("data");
+        let tc_stable_bin = home.join(".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin");
+        let tc_pinned_bin = home.join(".rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin");
+        let bun_bin = home.join(".bun/bin");
+        for dir in [&ws, &cfg, &data, &tc_stable_bin, &tc_pinned_bin, &bun_bin] {
+            fs::create_dir_all(dir).unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(
+            home.join(".rustup/settings.toml"),
+            b"default_toolchain = \"stable-x86_64-unknown-linux-gnu\"\n",
+        )
+        .unwrap();
+        fs::write(
+            ws.join("rust-toolchain.toml"),
+            b"[toolchain]\nchannel = \"1.98.1\"\n",
+        )
+        .unwrap();
+        for exe in [
+            tc_stable_bin.join("rustc"),
+            tc_pinned_bin.join("rustc"),
+            bun_bin.join("bun"),
+        ] {
+            fs::write(&exe, b"#!/bin/sh\n").unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(home.join(".bun/bunfig.toml"), b"[install.scopes]\n").unwrap();
+
+        let ctx = DiscoveryContext {
+            path_env: Some(bun_bin.as_os_str().as_bytes()),
+            home: Some(&home),
+            workspace: &ws,
+            config_dir: &cfg,
+            data_dir: &data,
+            rustup_home: None,
+            cargo_home: None,
+        };
+        let resolved = resolve(&[ToolchainPreset::Rust, ToolchainPreset::Node], &ctx);
+        let canon_pinned_bin = fs::canonicalize(&tc_pinned_bin).unwrap();
+        let canon_bun = fs::canonicalize(home.join(".bun")).unwrap();
+        let canon_bun_bin = fs::canonicalize(&bun_bin).unwrap();
+
+        assert_eq!(
+            resolved.path_entries.first(),
+            Some(&canon_pinned_bin),
+            "workspace rust-toolchain.toml must take precedence over default_toolchain: {:?}",
+            resolved.path_entries
+        );
+        assert!(resolved.read_only_roots.contains(&canon_bun_bin));
+        assert!(
+            !resolved.read_only_roots.contains(&canon_bun),
+            "must never mount ~/.bun wholesale (may contain bunfig.toml tokens)"
         );
     }
 }

@@ -435,11 +435,15 @@ impl Entry {
     }
 }
 
-#[derive(Default)]
 struct Table {
     /// Whether any credential is process-bound; without one nothing is
     /// pinned or waited for.
     enabled: bool,
+    /// Whether incoming proxy streams carry the sealed Linux bridge's
+    /// 28-byte `UKAIPID2` origin preamble. Always `true` on Linux; the macOS
+    /// host-side VM proxy disables it because traffic crosses a private
+    /// per-attempt vsock tunnel without a Linux seccomp mediator.
+    require_preamble: bool,
     /// Terminal: set once by [`Origins::stop`].
     stopped: bool,
     /// Processes that may be pinned at once.
@@ -448,6 +452,20 @@ struct Table {
     /// Receivers waiting for a publication right now.
     #[cfg(test)]
     waiting: usize,
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            require_preamble: true,
+            stopped: false,
+            limit: 0,
+            entries: HashMap::new(),
+            #[cfg(test)]
+            waiting: 0,
+        }
+    }
 }
 
 pub(crate) struct Origins {
@@ -500,6 +518,14 @@ impl Origins {
         let mut table = self.table();
         table.enabled = enabled;
         table.limit = limit.min(MAX_PINNED);
+    }
+    /// Disables the Linux `UKAIPID2` bridge preamble for macOS host-side VM
+    /// proxy streams, where connections arrive directly over a private
+    /// per-attempt vsock tunnel rather than a Linux sealed bridge.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn disable_preamble(&self) {
+        let mut table = self.table();
+        table.require_preamble = false;
     }
     /// Ends the rendezvous for good: wakes every waiter, drops every
     /// outcome, and refuses later ones.
@@ -665,8 +691,14 @@ impl Origins {
     /// late or invalid; `credential_process_denied` for a connection not
     /// made through the mediator.
     pub(crate) fn receive(&self, socket: &UnixStream) -> Result<Option<Initiator>, Reason> {
-        if self.table().stopped {
-            return Err(Reason::Stopping);
+        {
+            let table = self.table();
+            if table.stopped {
+                return Err(Reason::Stopping);
+            }
+            if !table.require_preamble {
+                return Ok(Some(Initiator::default()));
+            }
         }
         mediated(socket)?;
         let deadline = Instant::now() + self.rendezvous;

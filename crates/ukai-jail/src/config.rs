@@ -242,6 +242,11 @@ pub struct JailSection {
     /// (`crates`, `pypi`, `npm`, `go`); `config.toml` only (projects use `[requests]`).
     #[serde(default)]
     pub registries: Vec<String>,
+    /// `jail.agent_hosts`: operator proxy host allowlist scoped to `agent` runs
+    /// (written by `ukai-jail allow host --global` so `tool`/`build` runs stay
+    /// unaffected); `config.toml` only (projects use `[requests]`).
+    #[serde(default)]
+    pub agent_hosts: Vec<String>,
 }
 
 /// `[jail_host.network]`: host configuration, forbidden in project files.
@@ -361,7 +366,7 @@ struct ForbiddenKey {
 /// project file can only narrow: `profile` and `extends` would choose the
 /// base authority, which §6.3 refuses as widening, and command rules are
 /// the operator's.
-const FORBIDDEN_KEYS: [ForbiddenKey; 8] = [
+const FORBIDDEN_KEYS: [ForbiddenKey; 9] = [
     ForbiddenKey {
         table: JailTable::OperatorConfig,
         key: "extends",
@@ -421,6 +426,14 @@ const FORBIDDEN_KEYS: [ForbiddenKey; 8] = [
         code: ErrorCode::PolicyWidening,
         message: "`registries` may not appear under `[jail]` in a project file; declare them \
                   under `[requests]` and approve with `ukai-jail allow project`",
+    },
+    ForbiddenKey {
+        table: JailTable::ProjectFile,
+        key: "agent_hosts",
+        present: |jail| !jail.agent_hosts.is_empty(),
+        code: ErrorCode::PolicyWidening,
+        message: "`agent_hosts` may not appear under `[jail]` in a project file; declare \
+                  `allow_hosts` under `[requests]` and approve with `ukai-jail allow project`",
     },
 ];
 

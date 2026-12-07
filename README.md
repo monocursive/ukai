@@ -25,9 +25,13 @@ on ARM64 with kernel 7.0.0-43-generic. Check your host with
 `ukai-jail doctor --profile tool --json`. [Public install verification](docs/benchmarks/jail/release-0.1.1-linux.md) · [ARM64 qualification](docs/benchmarks/jail/arm64-stable-qualification-2026-11-23.md) · [Linux runtime audit](docs/security-audit-2026-11-18-linux.md).
 
 **macOS VM preview 0.1.0-preview.1.** [Signed and notarized Apple Silicon DMG](https://github.com/monocursive/ukai/releases/tag/ouro-vm-v0.1.0-preview.1)
-is available for macOS 27+. The published `ouro-vm` command runs offline Linux
-ARM64 commands in a disposable VM. See the [Mac quickstart](docs/guide.md#macos-vm-preview) for limits
-and examples; native Mac programs and online agents are outside this preview.
+is available for macOS 27+ (published under the pre-rename `ouro-vm` command for
+offline Linux ARM64 runs). On `dev`, macOS execution is unified on the warm
+Linux ARM64 microVM (`ukai-jail` + `ukai-vm`) with a host-side credential vault
+and egress proxy over vsock (zero guest NIC), interactive PTY relay, and
+`--isolate` diff/apply; see [ARCHITECTURE.md](docs/ARCHITECTURE.md) and the
+[Mac quickstart](docs/guide.md#macos-vm-preview). Workloads inside the microVM
+run Linux ARM64 binaries, not native macOS Mach-O programs or Xcode SDKs.
 
 The Bash installer embeds SHA-256 hashes for the Linux release archives and the Mac DMG, and checks the
 selected download before extracting or executing it. No signature tool is needed.
@@ -144,10 +148,17 @@ The Rust supervisor applies permissions outside the agent:
   delegated cgroup v2 controls enforce PID, memory, and CPU ceilings. Every
   explicit limit is required, so an unavailable control refuses the run.
   A receipt becomes `settled` only after the process tree is verified dead.
-- **Observation:** a ptrace observer records a defined set of exec, filesystem
-  mutation, connection, and denial events. Observation and strict evidence are
-  on by default; loss of required evidence stops the run. Reads, payloads, and
-  every individual write are outside the observed set.
+- **Observation:** default runs use boundary-native chokepoint observation
+  (proxy network/vault telemetry, cgroup limits, verified process-tree death,
+  and race-free exec confirmation) with near-zero overhead. Pass `--trace` (or
+  `--observe on`, `learn`, or `[jail.commands]`) to enable `ptrace` closed-set
+  syscall tracing (`exec`, `fs.write`, `fs.deny`, direct `net.connect`). Loss
+  of required evidence stops the run; unobserved classes stay explicit.
+- **Copy-on-Write isolation (`--isolate`):** mount the host workspace read-only
+  beneath a private `overlayfs` upper layer, then inspect and apply changes
+  with `ukai-jail diff`, `ukai-jail apply`, and `ukai-jail discard` (`.git/**`
+  and `.ukai/**` are hard-blocked; sensitive build/workflow files require
+  `--allow-sensitive`).
 
 An agent can modify files you make writable and send readable data to services
 you allow. An authorized upstream could return a vaulted secret in a response.
@@ -163,10 +174,14 @@ gate. Inspect grants and review the resulting changes.
 | `build` | Read-only inputs and writable scratch; grant output paths explicitly. No network. Requires an explicit memory ceiling and host support. |
 | `none` | Uncontained host access. Receipts mark the child unprotected. |
 
-Fourteen starter launch profiles are embedded, including OpenCode, Codex, and
-Claude Code. `--launch NAME` supplies starter environment, credential, and
-network settings; you supply the executable and arguments. Profiles do not
-install agents, and normal login state is not automatically exposed.
+Four Tier-1 vault-backed starter launch profiles are embedded: `claude`,
+`codex`, `opencode`, and `gemini`. `--launch NAME` supplies starter
+environment, credential, and network settings; you supply the executable and
+arguments. Profiles do not install agents, and normal login state is not
+automatically exposed. Use `--toolchain` (`rust`, `python`, `node`, `go`) and
+opt-in TLS-only `--registry` (`crates`, `pypi`, `npm`, `go`) for pinned host
+toolchains and package registries, or `ukai-jail init` / `ukai-jail allow` for
+per-repo setup.
 
 OpenCode has recorded live runs. Every launch profile remains experimental
 until the specific agent version and jail build have compatibility evidence.

@@ -171,10 +171,10 @@ pub fn normalize_requests(section: &RequestsSection) -> Result<NormalizedRequest
     let mut ro_strings: BTreeSet<String> = BTreeSet::new();
     let mut ro_paths: Vec<PathBuf> = Vec::new();
     for raw in &section.read_only {
-        if raw.is_empty() || raw.contains('\0') {
+        if raw.is_empty() || raw.chars().any(char::is_control) {
             return Err(err_cfg(
                 "requests.read_only",
-                "requested read_only path may not be empty or contain NUL",
+                "requested read_only path may not be empty or contain control characters",
             ));
         }
         let path = Path::new(raw);
@@ -229,13 +229,18 @@ pub fn format_requests_summary(req: &NormalizedRequests) -> String {
         parts.push(format!("registries=[{}]", names.join(", ")));
     }
     if !req.allow_hosts.is_empty() {
-        parts.push(format!("allow_hosts=[{}]", req.allow_hosts.join(", ")));
+        let hosts: Vec<String> = req
+            .allow_hosts
+            .iter()
+            .map(|h| crate::records::escape_control(h))
+            .collect();
+        parts.push(format!("allow_hosts=[{}]", hosts.join(", ")));
     }
     if !req.read_only.is_empty() {
         let paths: Vec<String> = req
             .read_only
             .iter()
-            .map(|p| p.display().to_string())
+            .map(|p| crate::records::escape_control(&p.display().to_string()))
             .collect();
         parts.push(format!("read_only=[{}]", paths.join(", ")));
     }
@@ -273,7 +278,7 @@ pub fn verify_project_requests(
             "project ukai.toml `[requests]` ({summary}; digest {}) is {status}; review it and \
              run `ukai-jail allow project --workspace {}` to approve",
             req.digest,
-            canonical_workspace.display()
+            crate::records::escape_control(&canonical_workspace.display().to_string())
         ),
     )
     .with_key_path("requests"))
@@ -596,8 +601,10 @@ pub fn allow_host(
 
     let config_path = config_dir.join("config.toml");
     let existing = crate::supervisor::read_operator_file(&config_path, "config")?;
+    // Store in `[jail] agent_hosts` rather than `[jail.network] allow` so
+    // `tool` / `build` runs (which reject proxy grants per §6.1) keep working.
     let (updated, added) =
-        append_toml_array_unique(existing.as_deref(), &["jail", "network"], "allow", &stored)?;
+        append_toml_array_unique(existing.as_deref(), &["jail"], "agent_hosts", &stored)?;
     if added {
         // Validate the resulting config before replacing config.toml!
         let _ = crate::config::parse_operator_config(&updated)?;
@@ -779,5 +786,20 @@ mod tests {
         assert_eq!(repo_host, "docs.example.com");
         let parsed_repo = parse_approval_file(&fs::read_to_string(&repo_path).unwrap()).unwrap();
         assert_eq!(parsed_repo.grants.allow_hosts, vec!["docs.example.com"]);
+
+        // Global `allow host` writes to `[jail] agent_hosts` (not `[jail.network] allow`)
+        // so `tool` / `build` runs keep working per §6.1.
+        let parsed_global =
+            crate::config::parse_operator_config(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        let global_jail = parsed_global.jail.unwrap();
+        assert_eq!(global_jail.agent_hosts, vec!["api.example.com"]);
+        assert!(global_jail.network.allow.is_none());
+
+        // Control characters in `[requests]` read_only are refused to prevent terminal spoofing.
+        let spoofed = RequestsSection {
+            read_only: vec!["/tmp/\x1b[2K/opt/safe".into()],
+            ..RequestsSection::default()
+        };
+        assert!(normalize_requests(&spoofed).is_err());
     }
 }

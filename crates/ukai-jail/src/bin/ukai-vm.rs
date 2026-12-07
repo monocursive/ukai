@@ -133,6 +133,7 @@ struct HelperEvent {
 /// §6).
 #[derive(Clone, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // Bounded control frames handled one at a time.
 enum GuestOp {
     /// Enter the warm multi-run session.
     Session,
@@ -168,13 +169,26 @@ enum GuestOp {
         wall_seconds: u32,
         argv: Vec<String>,
         allow_hosts: Vec<String>,
-        /// The vaulted launch profile (J18 §6): the name for the guest
-        /// jail's `--launch` grammar. The guest synthesizes the TOML with
-        /// credential sources at the tmpfs staging root.
+        /// The vaulted launch profile (legacy guest-staged mode): the name for
+        /// the guest jail's `--launch` grammar.
         launch: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         native_program: Option<protocol::GuestLaunchIntent>,
+        /// Extended policy carry (`POLICY_CARRY_CONTRACT`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        policy: Option<protocol::PolicyCarry>,
+        /// Interactive PTY configuration (`PTY_CONTRACT`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pty: Option<protocol::PtySpec>,
+        /// Host-side proxy/vault descriptor (`HOST_VAULT_PROXY_CONTRACT`);
+        /// `socket_path` is always `None` on the wire to the guest.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        host_proxy: Option<protocol::HostProxySpec>,
     },
+    /// Interactive PTY stdin chunk (base64) relayed to the guest.
+    Stdin { data: String },
+    /// Interactive PTY window resize (`SIGWINCH`) relayed to the guest.
+    Resize { rows: u16, cols: u16 },
     /// Cancel one attempt; the session stays up.
     Cancel2,
     /// The preview's lease ping; a warm session ignores the timer, and no
@@ -516,11 +530,16 @@ struct Service {
     install: image::Install,
     sockets: (PathBuf, PathBuf),
     /// The live workspace share (J18 §6): the host directory crossing as
-    /// one writable virtio-fs device, with its preflight facts. `None` is
+    /// one virtio-fs device, with its preflight facts. `None` is
     /// the preview's staged mode.
     live_share: Option<(PathBuf, share::ShareFacts)>,
+    /// Whether the live workspace share was attached read-only (`--share-ro`).
+    share_ro: bool,
     /// Whether this guest booted with its NAT adapter.
     guest_nat: bool,
+    /// Active attempt's private host proxy Unix socket path (`None` when idle
+    /// or offline), read by the vsock proxy ingress relay thread.
+    active_proxy_target: Arc<Mutex<Option<PathBuf>>>,
     /// Set once by the actual guest Session before accepting any attempts.
     guest_contracts: std::sync::OnceLock<Option<protocol::GuestContracts>>,
     /// Actual verified Session catalog, never inferred from the service build.
@@ -767,7 +786,7 @@ fn serve(args: ServeArgs) -> Result<(), String> {
     std::fs::create_dir_all(&runtime).map_err(|e| e.to_string())?;
     private_dir(&runtime)?;
     let _lock = lock_runtime(&runtime)?;
-    for stale in ["control.sock", "attempt.sock"] {
+    for stale in ["control.sock", "attempt.sock", "proxy-ingress.sock"] {
         let _ = std::fs::remove_file(runtime.join(stale));
     }
     // Every boot directory here is an earlier service's (the lock is ours).
@@ -785,6 +804,16 @@ fn serve(args: ServeArgs) -> Result<(), String> {
     let console = boot.join("console.log");
     let control_listener = bind_socket(&runtime.join("control.sock"))?;
     let attempt_listener = bind_socket(&runtime.join("attempt.sock"))?;
+    let proxy_ingress_path = runtime.join("proxy-ingress.sock");
+    let proxy_ingress_listener = bind_socket(&proxy_ingress_path)?;
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&proxy_ingress_path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    proxy_ingress_listener
+        .set_nonblocking(true)
+        .map_err(|e| e.to_string())?;
     control_listener
         .set_nonblocking(true)
         .map_err(|e| e.to_string())?;
@@ -799,7 +828,9 @@ fn serve(args: ServeArgs) -> Result<(), String> {
         &lease_read,
         &ack_write,
         live_share.as_ref().map(|(path, _)| path.as_path()),
+        args.share_ro,
         args.guest_nat,
+        Some(&proxy_ingress_path),
     )?);
     drop(lease_read);
     drop(ack_write);
@@ -837,6 +868,7 @@ fn serve(args: ServeArgs) -> Result<(), String> {
             lease_shared.stopping.store(true, AtomicOrdering::SeqCst);
         }
     });
+    let active_proxy_target: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
     let service = Arc::new(Service {
         helper_stdin: Arc::new(Mutex::new(helper_stdin)),
         shared,
@@ -844,9 +876,19 @@ fn serve(args: ServeArgs) -> Result<(), String> {
         install,
         sockets: (runtime.join("control.sock"), runtime.join("attempt.sock")),
         live_share,
+        share_ro: args.share_ro,
         guest_nat: args.guest_nat,
+        active_proxy_target: Arc::clone(&active_proxy_target),
         guest_contracts: std::sync::OnceLock::new(),
         guest_program_catalog_sha256: std::sync::OnceLock::new(),
+    });
+    let proxy_ingress_shared = Arc::clone(&service.shared);
+    let proxy_ingress_thread = std::thread::spawn(move || {
+        serve_proxy_ingress(
+            &proxy_ingress_listener,
+            &active_proxy_target,
+            &proxy_ingress_shared,
+        );
     });
     let control_service = Arc::clone(&service);
     let control_thread = std::thread::spawn(move || {
@@ -903,7 +945,8 @@ fn serve(args: ServeArgs) -> Result<(), String> {
     drop(custodian);
     let _ = reader.join();
     let _ = control_thread.join();
-    for socket in [&service.sockets.0, &service.sockets.1] {
+    let _ = proxy_ingress_thread.join();
+    for socket in [&service.sockets.0, &service.sockets.1, &proxy_ingress_path] {
         let _ = std::fs::remove_file(socket);
     }
     let failed = service.shared.failed.load(AtomicOrdering::SeqCst);
@@ -941,6 +984,118 @@ fn serve(args: ServeArgs) -> Result<(), String> {
         });
     }
     if stop_requested { Ok(()) } else { result }
+}
+
+fn serve_proxy_ingress(
+    listener: &UnixListener,
+    active_target: &Arc<Mutex<Option<PathBuf>>>,
+    shared: &Shared,
+) {
+    use std::sync::atomic::AtomicUsize;
+    const MAX_PROXY_CONNS: usize = 128;
+    struct ConnSlot(Arc<AtomicUsize>);
+    impl Drop for ConnSlot {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, AtomicOrdering::SeqCst);
+        }
+    }
+    let active = Arc::new(AtomicUsize::new(0));
+    while !shared.stop_requested() {
+        let (client, _) = match listener.accept() {
+            Ok(pair) => pair,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            Err(_) => break,
+        };
+        let target = active_target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(target) = target else {
+            // No active proxied attempt: fail closed immediately.
+            drop(client);
+            continue;
+        };
+        if active.fetch_add(1, AtomicOrdering::SeqCst) >= MAX_PROXY_CONNS {
+            active.fetch_sub(1, AtomicOrdering::SeqCst);
+            drop(client);
+            continue;
+        }
+        let active_count = Arc::clone(&active);
+        let spawned = std::thread::Builder::new()
+            .name("ukai-vm-proxy-relay".to_owned())
+            .spawn(move || {
+                let _slot = ConnSlot(active_count);
+                let Ok(upstream) = UnixStream::connect(&target) else {
+                    return;
+                };
+                let _ = client.set_nonblocking(false);
+                let _ = upstream.set_nonblocking(false);
+                let (Ok(mut c_read), Ok(mut u_write)) = (client.try_clone(), upstream.try_clone())
+                else {
+                    return;
+                };
+                let forward = std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut c_read, &mut u_write);
+                    let _ = u_write.shutdown(std::net::Shutdown::Write);
+                });
+                let mut u_read = upstream;
+                let mut c_write = client;
+                let _ = std::io::copy(&mut u_read, &mut c_write);
+                let _ = c_write.shutdown(std::net::Shutdown::Write);
+                let _ = forward.join();
+            });
+        if spawned.is_err() {
+            active.fetch_sub(1, AtomicOrdering::SeqCst);
+        }
+    }
+}
+
+struct ActiveProxyGuard {
+    target: Arc<Mutex<Option<PathBuf>>>,
+}
+
+impl ActiveProxyGuard {
+    fn activate(target: &Arc<Mutex<Option<PathBuf>>>, socket: PathBuf) -> Self {
+        *target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(socket);
+        Self {
+            target: Arc::clone(target),
+        }
+    }
+}
+
+impl Drop for ActiveProxyGuard {
+    fn drop(&mut self) {
+        *self
+            .target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+fn validate_host_proxy_socket(path_str: &str) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
+    let path = PathBuf::from(path_str);
+    if !path.is_absolute() {
+        return Err("host proxy socket path must be absolute".to_owned());
+    }
+    let meta = std::fs::symlink_metadata(&path)
+        .map_err(|e| format!("host proxy socket is unreadable: {e}"))?;
+    if !meta.file_type().is_socket() {
+        return Err("host proxy path is not a Unix socket".to_owned());
+    }
+    // SAFETY: geteuid takes no arguments and never fails.
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid || (meta.permissions().mode() & 0o077) != 0 {
+        return Err(
+            "host proxy socket must be private (0600) and owned by this operator".to_owned(),
+        );
+    }
+    Ok(path)
 }
 
 fn serve_control(service: &Service, listener: &UnixListener, idle_seconds: u64) {
@@ -994,6 +1149,8 @@ fn serve_control(service: &Service, listener: &UnixListener, idle_seconds: u64) 
                         }
                     }),
                     guest_nat: service.guest_nat,
+                    live_workspace_read_only: service.share_ro,
+                    host_proxy_ready: true,
                 }
             }
             protocol::ToControl::Stop => {
@@ -1333,6 +1490,9 @@ fn run_attempt(
             allow_hosts,
             launch,
             native_program,
+            policy,
+            pty,
+            host_proxy,
         } => {
             if !protocol::GUEST_PROFILES.contains(&profile.as_str()) {
                 return Err(format!(
@@ -1340,15 +1500,16 @@ fn run_attempt(
                     protocol::GUEST_PROFILES.join(", ")
                 ));
             }
-            if service.live_share.is_some() && profile == "build" {
+            let isolated =
+                policy.as_ref().and_then(|p| p.workspace_mode.as_deref()) == Some("isolated");
+            if service.live_share.is_some() && profile == "build" && !isolated {
                 // The build profile's disposable-copy grant has no protected
-                // segments; on a live share it would expose the operator's
-                // real .git (measured, run 2 of the 2026-11-02 K109
-                // evidence). The guest refuses it too.
+                // segments; on a writable live share it would expose the
+                // operator's real .git. Isolated mode mounts read-only + CoW.
                 return Err(
                     "the build profile treats the workspace as a disposable copy with no \
                      protected segments; a live share is the operator's real directory, so \
-                     run it with profile `tool`"
+                     run it with profile `tool` or `--isolate`"
                         .to_owned(),
                 );
             }
@@ -1383,20 +1544,77 @@ fn run_attempt(
                 allow_hosts,
                 launch,
                 native_program,
+                policy,
+                pty,
+                host_proxy,
             ))
         }
-        protocol::ToVm::Put(_) | protocol::ToVm::Run | protocol::ToVm::RevokeSecrets { .. } => {
+        protocol::ToVm::Put(_)
+        | protocol::ToVm::Run
+        | protocol::ToVm::RevokeSecrets { .. }
+        | protocol::ToVm::Stdin { .. }
+        | protocol::ToVm::Resize { .. } => {
             Err("the attempt opened with staging frames instead of `prepare`".to_owned())
         }
     }?;
-    let (attempt_id, profile, wall_seconds, argv, secrets, allow_hosts, launch, native_program) =
-        prepared;
-    if !secrets.is_empty()
-        && !service
-            .guest_contracts
-            .get()
-            .and_then(Option::as_ref)
-            .is_some_and(protocol::GuestContracts::supports_credentials)
+    let (
+        attempt_id,
+        profile,
+        wall_seconds,
+        argv,
+        secrets,
+        allow_hosts,
+        launch,
+        native_program,
+        policy,
+        pty,
+        host_proxy,
+    ) = prepared;
+    let contracts = service.guest_contracts.get().and_then(Option::as_ref);
+    if (policy.is_some() || wall_seconds > protocol::LEGACY_WALL_MAX)
+        && !contracts.is_some_and(protocol::GuestContracts::supports_policy_carry)
+    {
+        return Err(
+            "this guest does not advertise policy-carry/1; cannot carry extended policy or wall > 300s"
+                .to_owned(),
+        );
+    }
+    if policy.as_ref().and_then(|p| p.workspace_mode.as_deref()) == Some("isolated")
+        && !contracts.is_some_and(protocol::GuestContracts::supports_isolate)
+    {
+        return Err("this guest does not advertise isolate/1 for --isolate".to_owned());
+    }
+    if pty.is_some() && !contracts.is_some_and(protocol::GuestContracts::supports_pty) {
+        return Err("this guest does not advertise pty/1 for interactive sessions".to_owned());
+    }
+    let (guest_host_proxy, _proxy_guard) = if let Some(mut spec) = host_proxy {
+        if !contracts.is_some_and(protocol::GuestContracts::supports_host_vault_proxy) {
+            return Err(
+                "this guest does not advertise host-vault-proxy/1; refusing host proxy mode"
+                    .to_owned(),
+            );
+        }
+        if !secrets.is_empty() {
+            return Err("host proxy mode forbids sending raw secrets into the guest".to_owned());
+        }
+        if spec.vsock_port != protocol::PROXY_VSOCK_PORT {
+            return Err(format!(
+                "host proxy requested unsupported vsock port {}",
+                spec.vsock_port
+            ));
+        }
+        let socket_str = spec
+            .socket_path
+            .take()
+            .ok_or("host proxy spec omitted host socket_path")?;
+        let socket_path = validate_host_proxy_socket(&socket_str)?;
+        let guard = ActiveProxyGuard::activate(&service.active_proxy_target, socket_path);
+        // `socket_path` has been stripped above so host paths never cross vsock.
+        (Some(spec), Some(guard))
+    } else {
+        (None, None)
+    };
+    if !secrets.is_empty() && !contracts.is_some_and(protocol::GuestContracts::supports_credentials)
     {
         return Err(
             "this guest lacks credential revocation/journal contracts; no credential was forwarded"
@@ -1531,6 +1749,9 @@ fn run_attempt(
                     "credential revocation before release must cancel the attempt".to_owned(),
                 );
             }
+            protocol::ToVm::Stdin { .. } | protocol::ToVm::Resize { .. } => {
+                return Err("PTY input/resize is only valid after `run`".to_owned());
+            }
         }
     }
     guest_line(
@@ -1544,17 +1765,22 @@ fn run_attempt(
             allow_hosts: allow_hosts.clone(),
             launch: launch.as_ref().map(|decl| decl.name.clone()),
             native_program,
+            policy,
+            pty,
+            host_proxy: guest_host_proxy,
         },
     )?;
     let mut secret_ids: Vec<String> = secrets.iter().map(|secret| secret.id.clone()).collect();
     secret_ids.sort_unstable();
     let mut revocation_sent = None;
+    let interactive = pty.is_some();
     let running = await_running(
         service,
         frames,
         &mut stream,
         &secret_ids,
         &mut revocation_sent,
+        interactive,
     )?;
     send(
         &mut stream,
@@ -1571,6 +1797,8 @@ fn run_attempt(
         &secret_ids,
         revocation_sent,
         native_expected.as_ref(),
+        wall_seconds,
+        interactive,
     )
 }
 
@@ -1583,44 +1811,57 @@ fn poll_attempt_control(
     secret_ids: &[String],
     revocation_sent: &mut Option<u128>,
     revocation_acknowledged: bool,
+    interactive: bool,
 ) -> Result<(), String> {
     if STOP.load(AtomicOrdering::SeqCst) || service.shared.stopping.load(AtomicOrdering::SeqCst) {
         return Err("service stopping".to_owned());
     }
-    let mut byte = [0u8; 1];
-    // SAFETY: recv peeks into caller-owned memory without consuming protocol data.
-    let peer = unsafe {
-        libc::recv(
-            stream.as_raw_fd(),
-            byte.as_mut_ptr().cast(),
-            1,
-            libc::MSG_PEEK | libc::MSG_DONTWAIT,
-        )
-    };
-    if peer == 0 {
-        return Err("the attempt lease ended".to_owned());
-    }
-    if peer > 0 {
-        let line = read_line(stream, Duration::from_secs(2))?;
-        let request: protocol::ToVm = protocol::decode(&line).map_err(|error| error.to_string())?;
-        match request {
-            protocol::ToVm::RevokeSecrets { ids }
-                if revocation_sent.is_none() && !ids.is_empty() && ids == secret_ids =>
-            {
-                *revocation_sent = Some(continuous_ns());
-                guest_line(service, &GuestOp::RevokeSecrets { ids })?;
-            }
-            _ => {
-                return Err("unexpected or invalid credential control after release".to_owned());
-            }
+    for _ in 0..32 {
+        let mut byte = [0u8; 1];
+        // SAFETY: recv peeks into caller-owned memory without consuming protocol data.
+        let peer = unsafe {
+            libc::recv(
+                stream.as_raw_fd(),
+                byte.as_mut_ptr().cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if peer == 0 {
+            return Err("the attempt lease ended".to_owned());
         }
-    } else {
-        let error = std::io::Error::last_os_error();
-        if !matches!(
-            error.kind(),
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-        ) {
-            return Err(error.to_string());
+        if peer > 0 {
+            let line = read_line(stream, Duration::from_secs(2))?;
+            let request: protocol::ToVm =
+                protocol::decode(&line).map_err(|error| error.to_string())?;
+            match request {
+                protocol::ToVm::RevokeSecrets { ids }
+                    if revocation_sent.is_none() && !ids.is_empty() && ids == secret_ids =>
+                {
+                    *revocation_sent = Some(continuous_ns());
+                    guest_line(service, &GuestOp::RevokeSecrets { ids })?;
+                }
+                protocol::ToVm::Stdin { data } if interactive => {
+                    guest_line(service, &GuestOp::Stdin { data })?;
+                }
+                protocol::ToVm::Resize { rows, cols } if interactive => {
+                    guest_line(service, &GuestOp::Resize { rows, cols })?;
+                }
+                _ => {
+                    return Err(
+                        "unexpected or invalid attempt control frame after release".to_owned()
+                    );
+                }
+            }
+        } else {
+            let error = std::io::Error::last_os_error();
+            if !matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ) {
+                return Err(error.to_string());
+            }
+            break;
         }
     }
     if !revocation_acknowledged
@@ -1637,14 +1878,22 @@ fn await_running(
     stream: &mut UnixStream,
     secret_ids: &[String],
     revocation_sent: &mut Option<u128>,
+    interactive: bool,
 ) -> Result<GuestEvent, String> {
     let deadline = continuous_ns() + control::HANDSHAKE_TIMEOUT.as_nanos();
     loop {
-        poll_attempt_control(service, stream, secret_ids, revocation_sent, false)?;
+        poll_attempt_control(
+            service,
+            stream,
+            secret_ids,
+            revocation_sent,
+            false,
+            interactive,
+        )?;
         if continuous_ns() >= deadline {
             return Err("the guest did not answer `running`".to_owned());
         }
-        match frames.recv_timeout(Duration::from_millis(100)) {
+        match frames.recv_timeout(Duration::from_millis(if interactive { 10 } else { 100 })) {
             Ok(GuestLine::Frame(frame)) if frame.event == "running" => return Ok(*frame),
             Ok(GuestLine::Frame(frame)) if frame.event == "error" => {
                 return Err(frame.message.unwrap_or_else(|| "guest error".to_owned()));
@@ -1663,6 +1912,7 @@ fn await_running(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn relay_attempt(
     service: &Service,
     frames: &std::sync::mpsc::Receiver<GuestLine>,
@@ -1670,8 +1920,10 @@ fn relay_attempt(
     secret_ids: &[String],
     mut revocation_sent: Option<u128>,
     native_expected: Option<&NativeExpectation>,
+    wall_seconds: u32,
+    interactive: bool,
 ) -> Result<(), String> {
-    let deadline = continuous_ns() + u128::from(protocol::WALL_MAX + 90) * 1_000_000_000;
+    let deadline = continuous_ns() + u128::from(wall_seconds.saturating_add(90)) * 1_000_000_000;
     let mut receipt: Option<(String, Vec<u8>)> = None;
     let mut revocation_acknowledged = false;
     let send = |stream: &mut UnixStream, frame: &protocol::FromVm| -> Result<(), String> {
@@ -1685,6 +1937,7 @@ fn relay_attempt(
         )
         .map_err(|error| format!("the attempt connection failed: {error}"))
     };
+    let poll_timeout = Duration::from_millis(if interactive { 10 } else { 100 });
     loop {
         poll_attempt_control(
             service,
@@ -1692,11 +1945,12 @@ fn relay_attempt(
             secret_ids,
             &mut revocation_sent,
             revocation_acknowledged,
+            interactive,
         )?;
         if continuous_ns() > deadline {
             return Err("the attempt ran past its host deadline".to_owned());
         }
-        let frame = match frames.recv_timeout(Duration::from_millis(100)) {
+        let frame = match frames.recv_timeout(poll_timeout) {
             Ok(GuestLine::Frame(frame)) => frame,
             Ok(GuestLine::HelperEnded(reason)) => {
                 return Err(format!("the VM service ended: {reason}"));
@@ -2090,7 +2344,9 @@ fn spawn_custodian(
     lease_read: &std::os::fd::OwnedFd,
     ack_write: &std::os::fd::OwnedFd,
     share_dir: Option<&Path>,
+    share_ro: bool,
     guest_nat: bool,
+    proxy_socket: Option<&Path>,
 ) -> Result<std::process::Child, String> {
     use std::os::fd::AsRawFd as _;
     use std::process::Stdio;
@@ -2102,7 +2358,9 @@ fn spawn_custodian(
         nvram,
         console,
         share_dir,
+        share_ro,
         guest_nat,
+        proxy_socket,
     );
     command
         .stdin(Stdio::piped())
@@ -2157,7 +2415,9 @@ fn custodian_command(
     nvram: &Path,
     console: &Path,
     share_dir: Option<&Path>,
+    share_ro: bool,
     guest_nat: bool,
+    proxy_socket: Option<&Path>,
 ) -> std::process::Command {
     let mut command = std::process::Command::new(custodian);
     command
@@ -2172,8 +2432,16 @@ fn custodian_command(
         command.arg(share);
     }
     command.env_remove("UKAI_VM_GUEST_NAT");
+    command.env_remove("UKAI_VM_SHARE_RO");
+    command.env_remove("UKAI_VM_PROXY_SOCKET");
     if guest_nat {
         command.env("UKAI_VM_GUEST_NAT", "1");
+    }
+    if share_ro {
+        command.env("UKAI_VM_SHARE_RO", "1");
+    }
+    if let Some(proxy_socket) = proxy_socket {
+        command.env("UKAI_VM_PROXY_SOCKET", proxy_socket);
     }
     command
 }
@@ -2333,9 +2601,11 @@ struct ServeArgs {
     /// mount the share is refused; it never falls back to a staged copy.
     #[arg(long, value_name = "DIR")]
     live_workspace: Option<PathBuf>,
-    /// Attach the guest's NAT adapter during attempts too (J18 §6). The
-    /// guest jail's network policy, not the adapter, decides what the
-    /// workload can reach. Only this flag attaches it.
+    /// Attach the live workspace share read-only (for `--isolate` CoW overlay runs).
+    #[arg(long)]
+    share_ro: bool,
+    /// Attach the guest's NAT adapter during attempts too (legacy mode only;
+    /// host-side vault proxy over vsock requires no guest NAT).
     #[arg(long)]
     guest_nat: bool,
 }
@@ -3115,7 +3385,8 @@ mod service_regressions {
     fn the_nat_adapter_is_the_flags_alone() {
         let path = Path::new("/x");
         for (flag, expected) in [(false, None), (true, Some(std::ffi::OsStr::new("1")))] {
-            let command = custodian_command(path, path, path, path, path, path, None, flag);
+            let command =
+                custodian_command(path, path, path, path, path, path, None, false, flag, None);
             let nat: Vec<_> = command
                 .get_envs()
                 .filter(|(key, _)| *key == "UKAI_VM_GUEST_NAT")
@@ -3126,12 +3397,46 @@ mod service_regressions {
             assert_eq!(nat[0].1, expected);
         }
         let share = Path::new("/workspace");
-        let command = custodian_command(path, path, path, path, path, path, Some(share), false);
+        let proxy_sock = Path::new("/tmp/proxy-ingress.sock");
+        let command = custodian_command(
+            path,
+            path,
+            path,
+            path,
+            path,
+            path,
+            Some(share),
+            true,
+            false,
+            Some(proxy_sock),
+        );
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(args.last(), Some(&share.as_os_str()));
         assert_eq!(
             args[..2],
             [std::ffi::OsStr::new("3"), std::ffi::OsStr::new("4")]
+        );
+        let ro: Vec<_> = command
+            .get_envs()
+            .filter(|(key, _)| *key == "UKAI_VM_SHARE_RO")
+            .collect();
+        assert_eq!(
+            ro,
+            vec![(
+                std::ffi::OsStr::new("UKAI_VM_SHARE_RO"),
+                Some(std::ffi::OsStr::new("1"))
+            )]
+        );
+        let proxy: Vec<_> = command
+            .get_envs()
+            .filter(|(key, _)| *key == "UKAI_VM_PROXY_SOCKET")
+            .collect();
+        assert_eq!(
+            proxy,
+            vec![(
+                std::ffi::OsStr::new("UKAI_VM_PROXY_SOCKET"),
+                Some(proxy_sock.as_os_str())
+            )]
         );
     }
 

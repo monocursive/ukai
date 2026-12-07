@@ -614,9 +614,13 @@ struct OwnedTempDir {
 
 impl OwnedTempDir {
     fn new(tag: &str) -> io::Result<Self> {
+        Self::in_dir(&std::env::temp_dir(), tag)
+    }
+
+    fn in_dir(base: &Path, tag: &str) -> io::Result<Self> {
         let pid = own_pid();
         let nanos = super::clock::boottime_ns();
-        let path = std::env::temp_dir().join(format!("ukai-{tag}-{pid}-{nanos}"));
+        let path = base.join(format!("ukai-{tag}-{pid}-{nanos}"));
         // Explicit mode: `create_dir` applies the umask, and on a host with
         // umask 002 that leaves a probe's directory group-writable in a
         // directory everyone shares.
@@ -624,6 +628,29 @@ impl OwnedTempDir {
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Self { path })
     }
+}
+
+/// Picks a probe directory on the same filesystem as `UKAI_DATA_DIR` (where
+/// real `--isolate` runs place `overlay/{upper,work}`), falling back to
+/// `std::env::temp_dir()` only when no writable ancestor of the data dir exists.
+fn overlay_probe_tempdir() -> io::Result<OwnedTempDir> {
+    let env_settings =
+        crate::config::env_settings(&|name| std::env::var_os(name)).unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Ok(data_dir) = crate::state::data_dir(&env_settings, home.as_deref()) {
+        for ancestor in data_dir.ancestors() {
+            if ancestor.as_os_str().is_empty() {
+                break;
+            }
+            if ancestor.is_dir() {
+                if let Ok(dir) = OwnedTempDir::in_dir(ancestor, "probe-overlay") {
+                    return Ok(dir);
+                }
+                break;
+            }
+        }
+    }
+    OwnedTempDir::new("probe-overlay")
 }
 
 /// Restores owner rwx on unsearchable directories (e.g., overlayfs `work/work`
@@ -937,7 +964,7 @@ fn probe_unprivileged_overlayfs(jail_exe: &Path, bwrap: &Path) -> ProbeResult {
     const NAME: &str = Probe::UnprivilegedOverlayfs.name();
     const MECHANISM: &str = Probe::UnprivilegedOverlayfs.mechanism();
     use std::os::unix::fs::DirBuilderExt as _;
-    let root = match OwnedTempDir::new("probe-overlay") {
+    let root = match overlay_probe_tempdir() {
         Ok(dir) => dir,
         Err(e) => return ProbeResult::error(NAME, MECHANISM, e.to_string()),
     };

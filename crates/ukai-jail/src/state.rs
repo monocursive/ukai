@@ -72,8 +72,8 @@ pub(crate) use registration::{
 };
 pub(crate) use registration::{Registration, create_registered_dir};
 pub(crate) use safety::{
-    DIRECTORY_MODE, FILE_MODE, check_state_file, create_private_dir, open_attempt_dir, read_capped,
-    read_capped_checked, writable_by_others,
+    DIRECTORY_MODE, FILE_MODE, check_state_ancestors, check_state_file, create_private_dir,
+    open_attempt_dir, read_capped, read_capped_checked, writable_by_others,
 };
 pub use safety::{check_ownership, check_state_dir};
 pub use uncontained::uncontained_settled_path;

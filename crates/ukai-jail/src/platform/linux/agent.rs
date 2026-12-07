@@ -157,6 +157,126 @@ impl MediationSink for RecordQueue {
 // The attempt's agent network
 // ---------------------------------------------------------------------------
 
+/// Bounded Unix-to-Unix byte relay forwarding connections from the attempt's
+/// pinned `proxy.sock` to an external host-side proxy socket (used inside the
+/// macOS warm VM when `UKAI_VM_EXTERNAL_PROXY_SOCKET` is configured by the
+/// guest controller).
+struct ExternalProxyRelay {
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+    serving: Arc<std::sync::atomic::AtomicBool>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ExternalProxyRelay {
+    fn start(listener: UnixListener, target: std::path::PathBuf) -> io::Result<Self> {
+        use std::os::unix::fs::FileTypeExt as _;
+        if !target.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "external proxy socket path must be absolute",
+            ));
+        }
+        let meta = std::fs::symlink_metadata(&target)?;
+        if !meta.file_type().is_socket() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "external proxy path is not a Unix socket",
+            ));
+        }
+        listener.set_nonblocking(true)?;
+        let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let serving = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let max_conns = Budgets::DEFAULT.max_connections;
+        let stop_flag = Arc::clone(&stopping);
+        let serving_flag = Arc::clone(&serving);
+        let join = std::thread::Builder::new()
+            .name("ukai-ext-proxy-relay".to_owned())
+            .spawn(move || {
+                while !stop_flag.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((client, _)) => {
+                            let prev = active.fetch_add(1, Ordering::SeqCst);
+                            if prev >= max_conns {
+                                active.fetch_sub(1, Ordering::SeqCst);
+                                drop(client);
+                                continue;
+                            }
+                            let target_path = target.clone();
+                            let active_count = Arc::clone(&active);
+                            let spawned = std::thread::Builder::new()
+                                .name("ukai-ext-proxy-conn".to_owned())
+                                .spawn(move || {
+                                    let _guard = RelaySlot(active_count);
+                                    if let Ok(upstream) = UnixStream::connect(&target_path) {
+                                        let _ = client.set_nonblocking(false);
+                                        let _ = upstream.set_nonblocking(false);
+                                        splice_unix_pair(client, upstream);
+                                    }
+                                });
+                            if spawned.is_err() {
+                                active.fetch_sub(1, Ordering::SeqCst);
+                            }
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                serving_flag.store(false, Ordering::SeqCst);
+            })?;
+        Ok(Self {
+            stopping,
+            serving,
+            join: Some(join),
+        })
+    }
+
+    fn serving(&self) -> bool {
+        self.serving.load(Ordering::SeqCst)
+    }
+
+    fn stop(mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for ExternalProxyRelay {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+struct RelaySlot(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for RelaySlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn splice_unix_pair(a: UnixStream, b: UnixStream) {
+    use std::net::Shutdown;
+    let (Ok(mut a_read), Ok(mut b_write)) = (a.try_clone(), b.try_clone()) else {
+        return;
+    };
+    let forward = std::thread::spawn(move || {
+        let _ = io::copy(&mut a_read, &mut b_write);
+        let _ = b_write.shutdown(Shutdown::Write);
+    });
+    let mut b_read = b;
+    let mut a_write = a;
+    let _ = io::copy(&mut b_read, &mut a_write);
+    let _ = a_write.shutdown(Shutdown::Write);
+    let _ = forward.join();
+}
+
 /// The bridge, once discovered.
 struct Bridge {
     pid: libc::pid_t,
@@ -191,6 +311,7 @@ pub struct AgentNet {
     _socket_pin: OwnedFd,
     socket_identity: (u64, u64),
     proxy: Option<ProxyHandle>,
+    external_relay: Option<ExternalProxyRelay>,
     proxy_sink: Arc<ProxyTraceSink>,
     proxy_summary: Option<ProxySummary>,
     mediator: Option<MediatorHandle>,
@@ -293,6 +414,7 @@ impl AgentNet {
             _socket_pin: pin,
             socket_identity,
             proxy: None,
+            external_relay: None,
             proxy_sink: Arc::new(ProxyTraceSink::new(attempt_id, trace)),
             proxy_summary: None,
             mediator: None,
@@ -381,6 +503,17 @@ impl AgentNet {
         let Some(listener) = self.listener.take() else {
             return Err(refusal("proxy", "it was already started"));
         };
+        if self.vault.is_none()
+            && let Some(target) = std::env::var_os("UKAI_VM_EXTERNAL_PROXY_SOCKET")
+            && !target.is_empty()
+        {
+            let target = std::path::PathBuf::from(target);
+            self.external_relay = Some(
+                ExternalProxyRelay::start(listener, target)
+                    .map_err(|error| refusal("external proxy relay", error))?,
+            );
+            return Ok(());
+        }
         let config = ProxyConfig {
             listener,
             rules: self.rules.clone(),
@@ -597,8 +730,11 @@ impl AgentNet {
             }
         }
         if !self.proxy_reported
-            && let Some(proxy) = &self.proxy
-            && !proxy.serving()
+            && (self.proxy.as_ref().is_some_and(|proxy| !proxy.serving())
+                || self
+                    .external_relay
+                    .as_ref()
+                    .is_some_and(|relay| !relay.serving()))
         {
             self.proxy_reported = true;
             self.proxy_stopped_at = Some(crate::platform::elapsed_since_start_ns());
@@ -692,6 +828,13 @@ impl AgentNet {
         let _ = self.pump(audit, observe_on, &|| false);
         if let Some(proxy) = self.proxy.take() {
             self.proxy_summary = Some(proxy.stop(budget));
+        }
+        if let Some(relay) = self.external_relay.take() {
+            relay.stop();
+            self.proxy_summary = Some(ProxySummary {
+                listener_closed: true,
+                ..ProxySummary::default()
+            });
         }
         if let Some(mediator) = self.mediator.take() {
             mediator.stop();

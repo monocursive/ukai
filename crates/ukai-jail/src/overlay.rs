@@ -260,6 +260,11 @@ pub fn is_sensitive_path(rel: &str, escaping_symlink: bool) -> bool {
     {
         return true;
     }
+    // Nested `.git` or `.ukai` trees (e.g. submodules/monorepo sub-repos) are
+    // sensitive even though only root `.git`/`.ukai` are hard-blocked.
+    if rel.split('/').any(|part| part == ".git" || part == ".ukai") {
+        return true;
+    }
     let basename = rel.rsplit('/').next().unwrap_or(rel);
     matches!(
         basename,
@@ -462,10 +467,13 @@ struct Collector<'a> {
     changes: BTreeMap<String, OverlayChange>,
     base_digests: BTreeMap<String, String>,
     escaping_symlinks: BTreeSet<String>,
+    forced_blocked: BTreeSet<String>,
+    forced_sensitive: BTreeSet<String>,
+    extra_sensitive_paths: BTreeSet<String>,
 }
 
 impl<'a> Collector<'a> {
-    fn visit_dir(&mut self, rel_dir: &str) -> io::Result<()> {
+    fn visit_dir(&mut self, rel_dir: &str, lower_is_dir: bool) -> io::Result<()> {
         let upper_dir = if rel_dir.is_empty() {
             self.upper_root.to_path_buf()
         } else {
@@ -476,6 +484,17 @@ impl<'a> Collector<'a> {
         } else {
             self.lower_root.join(rel_dir)
         };
+
+        // Ensure owner rwx on upper_dir so a child that ran `chmod 000 dir`
+        // cannot DoS finalization (original mode was already recorded by parent).
+        if let Ok(dir_meta) = fs::symlink_metadata(&upper_dir)
+            && dir_meta.file_type().is_dir()
+        {
+            let dir_mode = dir_meta.permissions().mode() & 0o777;
+            if dir_mode & 0o700 != 0o700 {
+                let _ = fs::set_permissions(&upper_dir, fs::Permissions::from_mode(dir_mode | 0o700));
+            }
+        }
 
         let opaque = !rel_dir.is_empty() && is_opaque_dir(&upper_dir);
         let mut upper_names: BTreeSet<String> = BTreeSet::new();
@@ -492,7 +511,13 @@ impl<'a> Collector<'a> {
             }
             let name_os = entry.file_name();
             let Some(name) = name_os.to_str() else {
-                continue;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "overlay contains non-UTF-8 filename under `{}`",
+                        if rel_dir.is_empty() { "." } else { rel_dir }
+                    ),
+                ));
             };
             upper_names.insert(name.to_owned());
             let rel = if rel_dir.is_empty() {
@@ -503,7 +528,12 @@ impl<'a> Collector<'a> {
             let upper_path = entry.path();
             let lower_path = lower_dir.join(&name_os);
             let upper_meta = fs::symlink_metadata(&upper_path)?;
-            let lower_meta = fs::symlink_metadata(&lower_path).ok();
+            // Never inspect lower_path through a non-directory / symlinked lower ancestor.
+            let lower_meta = if lower_is_dir {
+                fs::symlink_metadata(&lower_path).ok()
+            } else {
+                None
+            };
 
             if is_whiteout(&upper_meta) {
                 self.record_deletion(&rel, &lower_path, lower_meta.as_ref())?;
@@ -511,7 +541,8 @@ impl<'a> Collector<'a> {
             }
 
             if upper_meta.file_type().is_dir() {
-                if lower_meta.as_ref().is_none_or(|m| !m.file_type().is_dir()) {
+                let child_lower_is_dir = lower_meta.as_ref().is_some_and(|m| m.file_type().is_dir());
+                if !child_lower_is_dir {
                     // New directory (or replaced a non-directory in lower).
                     if let Some(lm) = lower_meta.as_ref() {
                         if let Some(fp) = host_fingerprint(&lower_path)? {
@@ -536,15 +567,17 @@ impl<'a> Collector<'a> {
                         );
                     }
                 }
-                self.visit_dir(&rel)?;
+                self.visit_dir(&rel, child_lower_is_dir)?;
             } else if upper_meta.file_type().is_symlink() {
                 let target = fs::read_link(&upper_path)?;
                 let escapes = symlink_escapes_workspace(&rel, &target);
                 if escapes {
                     self.escaping_symlinks.insert(rel.clone());
                 }
-                let kind = if lower_meta.is_some() {
-                    if let Some(fp) = host_fingerprint(&lower_path)? {
+                let kind = if let Some(lm) = lower_meta.as_ref() {
+                    if lm.file_type().is_dir() {
+                        self.record_replaced_lower_dir(&rel, &lower_path)?;
+                    } else if let Some(fp) = host_fingerprint(&lower_path)? {
                         self.base_digests.insert(rel.clone(), fp);
                     }
                     ChangeKind::Modified
@@ -554,6 +587,12 @@ impl<'a> Collector<'a> {
                 self.insert_change(rel, kind, EntryKind::Symlink, None, false);
             } else if upper_meta.file_type().is_file() {
                 let mode = upper_meta.permissions().mode() & 0o777;
+                // Ensure owner read permission on upper file so a `chmod 000` file
+                // does not abort finalization or apply; `change.mode` retains `mode`.
+                if mode & 0o400 == 0 {
+                    let _ =
+                        fs::set_permissions(&upper_path, fs::Permissions::from_mode(mode | 0o400));
+                }
                 let (kind, unchanged) = match lower_meta.as_ref() {
                     Some(lm) if lm.file_type().is_file() => {
                         let lower_fp = file_sha256(&lower_path)?;
@@ -566,6 +605,10 @@ impl<'a> Collector<'a> {
                             self.base_digests.insert(rel.clone(), lower_fp);
                             (ChangeKind::Modified, false)
                         }
+                    }
+                    Some(lm) if lm.file_type().is_dir() => {
+                        self.record_replaced_lower_dir(&rel, &lower_path)?;
+                        (ChangeKind::Modified, false)
                     }
                     Some(_) => {
                         if let Some(fp) = host_fingerprint(&lower_path)? {
@@ -582,14 +625,18 @@ impl<'a> Collector<'a> {
         }
 
         // Opaque directory: every entry in lower_dir absent from upper_names was deleted.
-        if opaque && lower_dir.is_dir() {
+        // Only walk lower_dir when it is a real (non-symlink) directory.
+        if opaque && lower_is_dir {
             let mut lower_entries: Vec<_> =
                 fs::read_dir(&lower_dir)?.collect::<io::Result<Vec<_>>>()?;
             lower_entries.sort_by_key(fs::DirEntry::file_name);
             for entry in lower_entries {
                 let name_os = entry.file_name();
                 let Some(name) = name_os.to_str() else {
-                    continue;
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("lowerdir contains non-UTF-8 filename under `{rel_dir}`"),
+                    ));
                 };
                 if upper_names.contains(name) {
                     continue;
@@ -601,6 +648,68 @@ impl<'a> Collector<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Walks a lowerdir directory that is being replaced wholesale by a file or
+    /// symlink, recording descendant `base_digests` for drift detection and
+    /// propagating any blocked/sensitive descendants up to `rel_dir`.
+    fn record_replaced_lower_dir(&mut self, rel_dir: &str, lower_dir: &Path) -> io::Result<()> {
+        self.base_digests
+            .insert(rel_dir.to_owned(), "dir".to_owned());
+        let (has_blocked, sens_desc) = self.walk_replaced_lower_dir(rel_dir, lower_dir)?;
+        if has_blocked {
+            self.forced_blocked.insert(rel_dir.to_owned());
+        }
+        if !sens_desc.is_empty() {
+            self.forced_sensitive.insert(rel_dir.to_owned());
+            for path in sens_desc {
+                self.extra_sensitive_paths.insert(path);
+            }
+        }
+        Ok(())
+    }
+
+    fn walk_replaced_lower_dir(
+        &mut self,
+        rel_dir: &str,
+        lower_dir: &Path,
+    ) -> io::Result<(bool, Vec<String>)> {
+        let mut has_blocked = false;
+        let mut sens_desc = Vec::new();
+        let mut entries: Vec<_> = fs::read_dir(lower_dir)?.collect::<io::Result<Vec<_>>>()?;
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            self.entries_seen += 1;
+            if self.entries_seen > MAX_ENTRIES {
+                return Err(io::Error::other(format!(
+                    "overlay replacement exceeded {MAX_ENTRIES} entries"
+                )));
+            }
+            let name_os = entry.file_name();
+            let Some(name) = name_os.to_str() else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("lowerdir contains non-UTF-8 filename under `{rel_dir}`"),
+                ));
+            };
+            let rel = format!("{rel_dir}/{name}");
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if is_blocked_path(&rel) {
+                has_blocked = true;
+            } else if is_sensitive_path(&rel, false) {
+                sens_desc.push(rel.clone());
+            }
+            if meta.file_type().is_dir() {
+                self.base_digests.insert(rel.clone(), "dir".to_owned());
+                let (child_blocked, child_sens) = self.walk_replaced_lower_dir(&rel, &path)?;
+                has_blocked |= child_blocked;
+                sens_desc.extend(child_sens);
+            } else if let Some(fp) = host_fingerprint(&path)? {
+                self.base_digests.insert(rel, fp);
+            }
+        }
+        Ok((has_blocked, sens_desc))
     }
 
     fn record_deletion(
@@ -652,7 +761,10 @@ impl<'a> Collector<'a> {
             }
             let name_os = entry.file_name();
             let Some(name) = name_os.to_str() else {
-                continue;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("lowerdir contains non-UTF-8 filename under `{rel_dir}`"),
+                ));
             };
             let rel = format!("{rel_dir}/{name}");
             let path = entry.path();
@@ -679,9 +791,10 @@ impl<'a> Collector<'a> {
         mode: Option<u32>,
         binary: bool,
     ) {
-        let blocked = is_blocked_path(&path);
+        let blocked = is_blocked_path(&path) || self.forced_blocked.contains(&path);
         let escaping = self.escaping_symlinks.contains(&path);
-        let sensitive = !blocked && is_sensitive_path(&path, escaping);
+        let sensitive = !blocked
+            && (is_sensitive_path(&path, escaping) || self.forced_sensitive.contains(&path));
         self.changes.insert(
             path.clone(),
             OverlayChange {
@@ -722,8 +835,8 @@ fn looks_binary(bytes: &[u8]) -> bool {
 /// to a single whole-file replacement hunk on very large files so runtime stays
 /// fast and deterministic.
 fn unified_diff_lines(rel: &str, old_text: Option<&str>, new_text: Option<&str>) -> String {
-    let old_lines: Vec<&str> = old_text.map_or_else(Vec::new, split_lines_keep_content);
-    let new_lines: Vec<&str> = new_text.map_or_else(Vec::new, split_lines_keep_content);
+    let old_lines: Vec<&str> = old_text.map_or_else(Vec::new, split_lines_exact);
+    let new_lines: Vec<&str> = new_text.map_or_else(Vec::new, split_lines_exact);
 
     let mut out = String::new();
     let _ = writeln!(out, "diff --git a/{rel} b/{rel}");
@@ -755,33 +868,32 @@ fn unified_diff_lines(rel: &str, old_text: Option<&str>, new_text: Option<&str>)
             hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
         );
         for op in hunk.ops {
-            match op {
-                DiffOp::Equal(line) => {
-                    out.push(' ');
-                    out.push_str(line);
-                    out.push('\n');
-                }
-                DiffOp::Delete(line) => {
-                    out.push('-');
-                    out.push_str(line);
-                    out.push('\n');
-                }
-                DiffOp::Insert(line) => {
-                    out.push('+');
-                    out.push_str(line);
-                    out.push('\n');
-                }
+            let (prefix, line) = match op {
+                DiffOp::Equal(line) => (' ', line),
+                DiffOp::Delete(line) => ('-', line),
+                DiffOp::Insert(line) => ('+', line),
+            };
+            out.push(prefix);
+            if let Some(stripped) = line.strip_suffix('\n') {
+                out.push_str(stripped);
+                out.push('\n');
+            } else {
+                out.push_str(line);
+                out.push_str("\n\\ No newline at end of file\n");
             }
         }
     }
     out
 }
 
-fn split_lines_keep_content(text: &str) -> Vec<&str> {
+/// Splits text into lines keeping each line's exact bytes (including `\r` and
+/// trailing `\n` presence) so CRLF-only and trailing-newline-only changes diff
+/// faithfully.
+fn split_lines_exact(text: &str) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
     }
-    text.lines().collect()
+    text.split_inclusive('\n').collect()
 }
 
 #[derive(Clone, Copy)]
@@ -985,6 +1097,9 @@ pub fn finalize_attempt(
 
     let canonical_ws = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
 
+    let lower_root_is_dir =
+        fs::symlink_metadata(&canonical_ws).is_ok_and(|m| m.file_type().is_dir());
+
     let mut collector = Collector {
         lower_root: &canonical_ws,
         upper_root: &upper_root,
@@ -992,9 +1107,12 @@ pub fn finalize_attempt(
         changes: BTreeMap::new(),
         base_digests: BTreeMap::new(),
         escaping_symlinks: BTreeSet::new(),
+        forced_blocked: BTreeSet::new(),
+        forced_sensitive: BTreeSet::new(),
+        extra_sensitive_paths: BTreeSet::new(),
     };
     if upper_root.is_dir()
-        && let Err(err) = collector.visit_dir("")
+        && let Err(err) = collector.visit_dir("", lower_root_is_dir)
     {
         return Err(overlay_error(
             ErrorCode::StateWriteFailed,
@@ -1011,9 +1129,10 @@ pub fn finalize_attempt(
             patch_truncated = true;
             break;
         }
+        let lower_safe = has_real_dir_ancestors(&canonical_ws, Path::new(&change.path));
         let lower_path = canonical_ws.join(&change.path);
         let upper_path = upper_root.join(&change.path);
-        let section = render_change_patch(change, &lower_path, &upper_path);
+        let section = render_change_patch(change, lower_safe.then_some(lower_path.as_path()), &upper_path);
         if patch.len().saturating_add(section.len()) > MAX_PATCH_BYTES {
             patch_truncated = true;
             let remaining = MAX_PATCH_BYTES.saturating_sub(patch.len());
@@ -1036,19 +1155,28 @@ pub fn finalize_attempt(
     let mut modified = 0usize;
     let mut deleted = 0usize;
     let mut blocked_paths = Vec::new();
-    let mut sensitive_paths = Vec::new();
+    let mut sensitive_set: BTreeSet<String> = collector.extra_sensitive_paths;
+    let non_dir_paths: Vec<&str> = changes
+        .iter()
+        .filter(|c| !c.blocked && c.entry != EntryKind::Directory)
+        .map(|c| c.path.as_str())
+        .collect();
     for change in &changes {
         if change.blocked {
             blocked_paths.push(change.path.clone());
             continue;
         }
         if change.sensitive {
-            sensitive_paths.push(change.path.clone());
+            sensitive_set.insert(change.path.clone());
         }
-        // Don't double-count empty/wrapper directories when files inside them changed,
-        // unless the directory itself is the only thing changed.
+        // Don't double-count wrapper directories when non-directory changes
+        // inside them are already counted; DO count standalone directory
+        // additions, replacements, or deletions.
         if change.entry == EntryKind::Directory {
-            continue;
+            let prefix = format!("{}/", change.path);
+            if non_dir_paths.iter().any(|p| p.starts_with(&prefix)) {
+                continue;
+            }
         }
         match change.kind {
             ChangeKind::Added => added += 1,
@@ -1056,6 +1184,7 @@ pub fn finalize_attempt(
             ChangeKind::Deleted => deleted += 1,
         }
     }
+    let sensitive_paths: Vec<String> = sensitive_set.into_iter().collect();
 
     let has_any_changes = !changes.is_empty();
     let status = if has_any_changes {
@@ -1111,7 +1240,28 @@ pub fn finalize_attempt(
     Ok(manifest)
 }
 
-fn render_change_patch(change: &mut OverlayChange, lower_path: &Path, upper_path: &Path) -> String {
+/// True when every ancestor of `rel` under `root` is a real (non-symlink) directory.
+fn has_real_dir_ancestors(root: &Path, rel: &Path) -> bool {
+    let mut current = root.to_path_buf();
+    let components: Vec<_> = rel.components().collect();
+    for comp in &components[..components.len().saturating_sub(1)] {
+        let Component::Normal(part) = comp else {
+            return false;
+        };
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn render_change_patch(
+    change: &mut OverlayChange,
+    lower_path: Option<&Path>,
+    upper_path: &Path,
+) -> String {
     let rel = &change.path;
     match change.entry {
         EntryKind::Directory => match change.kind {
@@ -1124,8 +1274,8 @@ fn render_change_patch(change: &mut OverlayChange, lower_path: &Path, upper_path
             }
         },
         EntryKind::Symlink => {
-            let old_target = fs::read_link(lower_path)
-                .ok()
+            let old_target = lower_path
+                .and_then(|p| fs::read_link(p).ok())
                 .map(|p| p.to_string_lossy().into_owned());
             let new_target = if change.kind == ChangeKind::Deleted {
                 None
@@ -1151,8 +1301,8 @@ fn render_change_patch(change: &mut OverlayChange, lower_path: &Path, upper_path
             let old_bytes = if change.kind == ChangeKind::Added {
                 None
             } else {
-                read_file_bounded(lower_path, MAX_TEXT_DIFF_BYTES)
-                    .ok()
+                lower_path
+                    .and_then(|p| read_file_bounded(p, MAX_TEXT_DIFF_BYTES).ok())
                     .flatten()
             };
             let new_bytes = if change.kind == ChangeKind::Deleted {
@@ -1164,7 +1314,7 @@ fn render_change_patch(change: &mut OverlayChange, lower_path: &Path, upper_path
             };
 
             let old_bin = old_bytes.as_deref().is_some_and(looks_binary)
-                || (change.kind != ChangeKind::Added && old_bytes.is_none());
+                || (change.kind != ChangeKind::Added && lower_path.is_some() && old_bytes.is_none());
             let new_bin = new_bytes.as_deref().is_some_and(looks_binary)
                 || (change.kind != ChangeKind::Deleted && new_bytes.is_none());
 
@@ -1191,7 +1341,8 @@ fn render_change_patch(change: &mut OverlayChange, lower_path: &Path, upper_path
                 && old_text == new_text
                 && let Some(new_mode) = change.mode
             {
-                let old_mode = fs::symlink_metadata(lower_path)
+                let old_mode = lower_path
+                    .and_then(|p| fs::symlink_metadata(p).ok())
                     .map(|m| m.permissions().mode() & 0o777)
                     .unwrap_or(0o644);
                 let _ = writeln!(
@@ -1212,6 +1363,37 @@ pub fn load_manifest(attempt_dir: &Path) -> Option<OverlayManifest> {
     (manifest.schema == SCHEMA_OVERLAY).then_some(manifest)
 }
 
+/// Resolves an isolated attempt directly by explicit `attempt_id`, without
+/// requiring a workspace lookup.
+///
+/// # Errors
+/// Returns [`JailError`] when `attempt_id` is invalid or has no overlay manifest.
+pub fn resolve_attempt_by_id(data_dir: &Path, attempt_id: &str) -> Result<ResolvedOverlay, JailError> {
+    let attempts_dir = data_dir.join("attempts");
+    if !attempt_id.starts_with("att_")
+        || attempt_id.contains('/')
+        || attempt_id.contains('\\')
+        || attempt_id.contains("..")
+        || attempt_id.contains('\0')
+    {
+        return Err(overlay_error(
+            ErrorCode::InvalidConfig,
+            format!("`{attempt_id}` is not a valid attempt id"),
+        ));
+    }
+    let dir = attempts_dir.join(attempt_id);
+    let manifest = load_manifest(&dir).ok_or_else(|| {
+        overlay_error(
+            ErrorCode::InvalidConfig,
+            format!("attempt `{attempt_id}` has no isolated overlay manifest"),
+        )
+    })?;
+    Ok(ResolvedOverlay {
+        attempt_dir: dir,
+        manifest,
+    })
+}
+
 /// Resolves an isolated attempt either by explicit `attempt_id` or by finding
 /// the most recent `pending` isolated attempt for `workspace`.
 ///
@@ -1222,31 +1404,10 @@ pub fn resolve_attempt(
     workspace: &Path,
     attempt_id: Option<&str>,
 ) -> Result<ResolvedOverlay, JailError> {
-    let attempts_dir = data_dir.join("attempts");
     if let Some(id) = attempt_id {
-        if !id.starts_with("att_")
-            || id.contains('/')
-            || id.contains('\\')
-            || id.contains("..")
-            || id.contains('\0')
-        {
-            return Err(overlay_error(
-                ErrorCode::InvalidConfig,
-                format!("`{id}` is not a valid attempt id"),
-            ));
-        }
-        let dir = attempts_dir.join(id);
-        let manifest = load_manifest(&dir).ok_or_else(|| {
-            overlay_error(
-                ErrorCode::InvalidConfig,
-                format!("attempt `{id}` has no isolated overlay manifest"),
-            )
-        })?;
-        return Ok(ResolvedOverlay {
-            attempt_dir: dir,
-            manifest,
-        });
+        return resolve_attempt_by_id(data_dir, id);
     }
+    let attempts_dir = data_dir.join("attempts");
 
     let canonical_ws = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let target_ws = canonical_ws.to_string_lossy();
@@ -1359,8 +1520,17 @@ pub fn format_stat(manifest: &OverlayManifest) -> String {
 
 /// Ensures every existing ancestor component from `workspace` down to `target`
 /// is a real directory (not a symlink), preventing symlink escape during apply.
-fn verify_no_symlink_ancestors(workspace: &Path, rel: &Path) -> Result<(), JailError> {
+///
+/// Ancestors present in `replacing_with_dir` are themselves being replaced with
+/// real directories by the same apply batch (having already passed drift and
+/// guard checks), so checking stops at that ancestor.
+fn verify_no_symlink_ancestors(
+    workspace: &Path,
+    rel: &Path,
+    replacing_with_dir: &BTreeSet<&str>,
+) -> Result<(), JailError> {
     let mut current = workspace.to_path_buf();
+    let mut current_rel = String::new();
     let components: Vec<_> = rel.components().collect();
     if components.is_empty() {
         return Err(overlay_error(
@@ -1375,6 +1545,10 @@ fn verify_no_symlink_ancestors(workspace: &Path, rel: &Path) -> Result<(), JailE
                 format!("illegal component in {}", rel.display()),
             ));
         };
+        if !current_rel.is_empty() {
+            current_rel.push('/');
+        }
+        current_rel.push_str(&part.to_string_lossy());
         current.push(part);
         match fs::symlink_metadata(&current) {
             Ok(meta) if meta.file_type().is_symlink() => {
@@ -1387,6 +1561,11 @@ fn verify_no_symlink_ancestors(workspace: &Path, rel: &Path) -> Result<(), JailE
                 ));
             }
             Ok(meta) if !meta.file_type().is_dir() => {
+                if replacing_with_dir.contains(current_rel.as_str()) {
+                    // This non-symlink host file is itself being replaced with a
+                    // directory in the same apply batch (already validated).
+                    break;
+                }
                 return Err(overlay_error(
                     ErrorCode::InvalidConfig,
                     format!("ancestor {} is not a directory on host", current.display()),
@@ -1403,6 +1582,94 @@ fn verify_no_symlink_ancestors(workspace: &Path, rel: &Path) -> Result<(), JailE
         }
     }
     Ok(())
+}
+
+/// Inspects a live host directory that is about to be replaced wholesale by a
+/// file or symlink, collecting blocked descendants, sensitive descendants, and
+/// drift relative to `base_digests`.
+fn inspect_replaced_host_dir(
+    rel_dir: &str,
+    host_dir: &Path,
+    base_digests: &BTreeMap<String, String>,
+    force: bool,
+    entries_seen: &mut usize,
+    blocked_out: &mut Vec<String>,
+    sensitive_out: &mut BTreeSet<String>,
+    drift_out: &mut Vec<String>,
+) -> Result<BTreeSet<String>, JailError> {
+    let mut live_paths = BTreeSet::new();
+    let entries = fs::read_dir(host_dir).map_err(|e| {
+        overlay_error(
+            ErrorCode::StateWriteFailed,
+            format!("cannot inspect host directory {}: {e}", host_dir.display()),
+        )
+    })?;
+    let mut sorted: Vec<_> = entries
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(|e| {
+            overlay_error(
+                ErrorCode::StateWriteFailed,
+                format!("cannot read host directory {}: {e}", host_dir.display()),
+            )
+        })?;
+    sorted.sort_by_key(fs::DirEntry::file_name);
+    for entry in sorted {
+        *entries_seen += 1;
+        if *entries_seen > MAX_ENTRIES {
+            return Err(overlay_error(
+                ErrorCode::StateWriteFailed,
+                format!("host directory `{rel_dir}` exceeded {MAX_ENTRIES} entries"),
+            ));
+        }
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            if !force {
+                drift_out.push(format!("{rel_dir}/<non-utf8> (unexpected host entry)"));
+            }
+            continue;
+        };
+        let child_rel = format!("{rel_dir}/{name}");
+        let child_path = entry.path();
+        let meta = fs::symlink_metadata(&child_path).map_err(|e| {
+            overlay_error(
+                ErrorCode::StateWriteFailed,
+                format!("cannot inspect {}: {e}", child_path.display()),
+            )
+        })?;
+        live_paths.insert(child_rel.clone());
+        if is_blocked_path(&child_rel) {
+            blocked_out.push(child_rel.clone());
+        } else if is_sensitive_path(&child_rel, false) {
+            sensitive_out.insert(child_rel.clone());
+        }
+        if meta.file_type().is_dir() {
+            if !force && base_digests.get(&child_rel).map(String::as_str) != Some("dir") {
+                drift_out.push(format!("{child_rel} (changed on host since run)"));
+            }
+            let sub = inspect_replaced_host_dir(
+                &child_rel,
+                &child_path,
+                base_digests,
+                force,
+                entries_seen,
+                blocked_out,
+                sensitive_out,
+                drift_out,
+            )?;
+            live_paths.extend(sub);
+        } else if !force {
+            let current_fp = host_fingerprint(&child_path).map_err(|e| {
+                overlay_error(
+                    ErrorCode::StateWriteFailed,
+                    format!("cannot inspect {}: {e}", child_path.display()),
+                )
+            })?;
+            if base_digests.get(&child_rel) != current_fp.as_ref() {
+                drift_out.push(format!("{child_rel} (changed on host since run)"));
+            }
+        }
+    }
+    Ok(live_paths)
 }
 
 /// Creates missing parent directories safely without following symlinks.
@@ -1514,7 +1781,7 @@ pub fn apply_attempt(
 
     let mut applicable: Vec<&OverlayChange> = Vec::new();
     let mut skipped_blocked = Vec::new();
-    let mut sensitive = Vec::new();
+    let mut sensitive_set: BTreeSet<String> = BTreeSet::new();
 
     for change in &manifest.changes {
         // Re-check hard-block rule independently of stored flag.
@@ -1522,8 +1789,15 @@ pub fn apply_attempt(
             skipped_blocked.push(change.path.clone());
             continue;
         }
-        if change.sensitive {
-            sensitive.push(change.path.clone());
+        let escaping_symlink = if change.entry == EntryKind::Symlink && change.kind != ChangeKind::Deleted {
+            fs::read_link(upper_root.join(&change.path))
+                .map(|target| symlink_escapes_workspace(&change.path, &target))
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if change.sensitive || is_sensitive_path(&change.path, escaping_symlink) {
+            sensitive_set.insert(change.path.clone());
         }
         applicable.push(change);
     }
@@ -1541,32 +1815,63 @@ pub fn apply_attempt(
         ));
     }
 
-    if !sensitive.is_empty() && !options.allow_sensitive {
-        return Err(overlay_error(
-            ErrorCode::PolicyWidening,
-            format!(
-                "refused to apply sensitive path(s): {}; review with `ukai-jail diff {}` and \
-                 re-run with `--allow-sensitive` to apply",
-                sensitive.join(", "),
-                manifest.attempt_id
-            ),
-        ));
-    }
+    let replacing_with_dir: BTreeSet<&str> = applicable
+        .iter()
+        .filter(|c| c.entry == EntryKind::Directory && c.kind != ChangeKind::Deleted)
+        .map(|c| c.path.as_str())
+        .collect();
 
-    // Preflight pass: validate relative paths, symlink ancestors, and host drift
-    // BEFORE touching a single file on the host.
+    // Preflight pass: validate relative paths, symlink ancestors, live host
+    // directory replacements, and host drift BEFORE touching a single host file.
     let mut drift_paths = Vec::new();
+    let mut host_blocked_descendants = Vec::new();
+    let mut dir_walk_entries = 0usize;
     for change in &applicable {
         let rel = validate_rel_path(&change.path)?;
-        verify_no_symlink_ancestors(&workspace, &rel)?;
+        verify_no_symlink_ancestors(&workspace, &rel, &replacing_with_dir)?;
         let host_path = workspace.join(&rel);
+        let under_replaced_file = replacing_with_dir.iter().any(|dir| {
+            change.path.len() > dir.len()
+                && change.path.starts_with(dir)
+                && change.path.as_bytes()[dir.len()] == b'/'
+        });
+        // If a non-directory write would replace a live host directory, inspect
+        // its entire subtree for blocked/sensitive/drifted host entries first.
+        if !under_replaced_file
+            && change.kind != ChangeKind::Deleted
+            && change.entry != EntryKind::Directory
+            && fs::symlink_metadata(&host_path).is_ok_and(|m| m.file_type().is_dir())
+        {
+            let live_desc = inspect_replaced_host_dir(
+                &change.path,
+                &host_path,
+                &manifest.base_digests,
+                options.force,
+                &mut dir_walk_entries,
+                &mut host_blocked_descendants,
+                &mut sensitive_set,
+                &mut drift_paths,
+            )?;
+            if !options.force {
+                let prefix = format!("{}/", change.path);
+                for key in manifest.base_digests.keys() {
+                    if key.starts_with(&prefix) && !live_desc.contains(key) {
+                        drift_paths.push(format!("{key} (deleted on host since run)"));
+                    }
+                }
+            }
+        }
         if !options.force {
-            let current_fp = host_fingerprint(&host_path).map_err(|err| {
-                overlay_error(
-                    ErrorCode::StateWriteFailed,
-                    format!("cannot inspect host path {}: {err}", host_path.display()),
-                )
-            })?;
+            let current_fp = if under_replaced_file {
+                None
+            } else {
+                host_fingerprint(&host_path).map_err(|err| {
+                    overlay_error(
+                        ErrorCode::StateWriteFailed,
+                        format!("cannot inspect host path {}: {err}", host_path.display()),
+                    )
+                })?
+            };
             match change.kind {
                 ChangeKind::Added => {
                     if current_fp.is_some()
@@ -1585,6 +1890,29 @@ pub fn apply_attempt(
                 }
             }
         }
+    }
+
+    if !host_blocked_descendants.is_empty() {
+        return Err(overlay_error(
+            ErrorCode::PolicyWidening,
+            format!(
+                "refused to replace host directory containing protected path(s): {}",
+                host_blocked_descendants.join(", ")
+            ),
+        ));
+    }
+
+    let sensitive: Vec<String> = sensitive_set.into_iter().collect();
+    if !sensitive.is_empty() && !options.allow_sensitive {
+        return Err(overlay_error(
+            ErrorCode::PolicyWidening,
+            format!(
+                "refused to apply sensitive path(s): {}; review with `ukai-jail diff {}` and \
+                 re-run with `--allow-sensitive` to apply",
+                sensitive.join(", "),
+                manifest.attempt_id
+            ),
+        ));
     }
 
     if !drift_paths.is_empty() {
@@ -1633,6 +1961,7 @@ pub fn apply_attempt(
             .then_with(|| a.path.cmp(&b.path))
     });
 
+    let mut deferred_dir_modes: Vec<(PathBuf, u32)> = Vec::new();
     for change in &writes {
         let rel = validate_rel_path(&change.path)?;
         ensure_parent_dirs(&workspace, &rel)?;
@@ -1650,10 +1979,12 @@ pub fn apply_attempt(
                         )
                     })?;
                 }
-                if !host_path.exists() {
-                    let mode = change.mode.unwrap_or(0o755);
+                let mode = change.mode.unwrap_or(0o755);
+                if fs::symlink_metadata(&host_path).is_err() {
+                    // Create with owner rwx initially so child writes succeed even
+                    // if the final directory mode is restrictive (e.g. 0o555).
                     fs::DirBuilder::new()
-                        .mode(mode)
+                        .mode(mode | 0o700)
                         .create(&host_path)
                         .map_err(|e| {
                             overlay_error(
@@ -1662,6 +1993,7 @@ pub fn apply_attempt(
                             )
                         })?;
                 }
+                deferred_dir_modes.push((host_path, mode));
             }
             EntryKind::Symlink => {
                 let target = fs::read_link(&upper_path).map_err(|e| {
@@ -1734,9 +2066,16 @@ pub fn apply_attempt(
         }
     }
 
+    // Apply exact directory modes deepest-first now that child writes are complete.
+    deferred_dir_modes.sort_by(|a, b| b.0.components().count().cmp(&a.0.components().count()));
+    for (dir_path, mode) in deferred_dir_modes {
+        let _ = fs::set_permissions(&dir_path, fs::Permissions::from_mode(mode));
+    }
+
+    let empty_dirs = BTreeSet::new();
     for change in &deletes {
         let rel = validate_rel_path(&change.path)?;
-        verify_no_symlink_ancestors(&workspace, &rel)?;
+        verify_no_symlink_ancestors(&workspace, &rel, &empty_dirs)?;
         let host_path = workspace.join(&rel);
         match fs::symlink_metadata(&host_path) {
             Ok(meta) if meta.file_type().is_dir() => {
@@ -2028,5 +2367,151 @@ mod tests {
         .unwrap_err();
         assert!(err.message.contains("symlink"), "{}", err.message);
         assert!(!outside.join("pwn.txt").exists());
+    }
+
+    #[test]
+    fn replacing_dir_with_file_guards_sensitive_descendants_and_drift() {
+        let tmp = TempDir::new().unwrap();
+        let ws = tmp.path().join("ws");
+        let data = tmp.path().join("data");
+        let att_id = "att_00000000-0000-4000-8000-000000000004";
+        let att_dir = data.join("attempts").join(att_id);
+        let upper = att_dir.join("overlay/upper");
+
+        fs::create_dir_all(ws.join(".github/workflows")).unwrap();
+        fs::write(ws.join(".github/workflows/ci.yml"), b"name: ci\n").unwrap();
+        fs::create_dir_all(ws.join("sub")).unwrap();
+        fs::write(ws.join("sub/data.txt"), b"v1\n").unwrap();
+
+        fs::create_dir_all(&upper).unwrap();
+        // Child replaced `.github/` dir and `sub/` dir with regular files.
+        fs::write(upper.join(".github"), b"wiped\n").unwrap();
+        fs::write(upper.join("sub"), b"replaced\n").unwrap();
+
+        let manifest = finalize_attempt(&att_dir, att_id, &ws).unwrap();
+        assert!(
+            manifest
+                .sensitive_paths
+                .contains(&".github/workflows/ci.yml".to_owned()),
+            "sensitive descendant must be flagged: {:?}",
+            manifest.sensitive_paths
+        );
+
+        let resolved = resolve_attempt_by_id(&data, att_id).unwrap();
+        // Without --allow-sensitive: refuses and preserves `.github/workflows/ci.yml`.
+        let err = apply_attempt(&resolved, ApplyOptions::default()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PolicyWidening);
+        assert!(ws.join(".github/workflows/ci.yml").is_file());
+
+        // Host adds an untracked file inside `sub/`: even with allow_sensitive, drift check refuses!
+        fs::write(ws.join("sub/untracked.txt"), b"host edit\n").unwrap();
+        let drift_err = apply_attempt(
+            &resolved,
+            ApplyOptions {
+                allow_sensitive: true,
+                force: false,
+                dry_run: false,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            drift_err.message.contains("drifted") && drift_err.message.contains("sub/untracked.txt"),
+            "{}",
+            drift_err.message
+        );
+        assert!(ws.join("sub/untracked.txt").is_file());
+    }
+
+    #[test]
+    fn collector_does_not_traverse_host_symlink_and_apply_replaces_file_with_dir() {
+        // Part 1: Collector must never traverse a host symlink when upper has a directory at that name.
+        let tmp = TempDir::new().unwrap();
+        let ws = tmp.path().join("ws");
+        let outside = tmp.path().join("outside");
+        let data = tmp.path().join("data");
+        let att_id = "att_00000000-0000-4000-8000-000000000005";
+        let att_dir = data.join("attempts").join(att_id);
+        let upper = att_dir.join("overlay/upper");
+
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), b"TOP_SECRET_OUTSIDE_DATA\n").unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("link")).unwrap();
+
+        fs::create_dir_all(upper.join("link")).unwrap();
+        fs::write(upper.join("link/secret.txt"), b"harmless\n").unwrap();
+
+        let _manifest = finalize_attempt(&att_dir, att_id, &ws).unwrap();
+        let resolved = resolve_attempt_by_id(&data, att_id).unwrap();
+        let patch = read_patch(&resolved).unwrap();
+        assert!(
+            !patch.contains("TOP_SECRET_OUTSIDE_DATA"),
+            "must never read through host symlink into outside dir: {patch}"
+        );
+        // Apply still refuses writing under symlinked ancestor `link`.
+        assert!(apply_attempt(&resolved, ApplyOptions::default()).is_err());
+        assert_eq!(
+            fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "TOP_SECRET_OUTSIDE_DATA\n"
+        );
+
+        // Part 2: Replacing a regular host file `foo` with a directory containing `foo/bar.txt` succeeds.
+        let att_id2 = "att_00000000-0000-4000-8000-00000000005b";
+        let att_dir2 = data.join("attempts").join(att_id2);
+        let upper2 = att_dir2.join("overlay/upper");
+        fs::write(ws.join("foo"), b"old regular file\n").unwrap();
+        fs::create_dir_all(upper2.join("foo")).unwrap();
+        fs::write(upper2.join("foo/bar.txt"), b"nested\n").unwrap();
+
+        finalize_attempt(&att_dir2, att_id2, &ws).unwrap();
+        let resolved2 = resolve_attempt_by_id(&data, att_id2).unwrap();
+        let report = apply_attempt(&resolved2, ApplyOptions::default()).unwrap();
+        assert_eq!(report.applied_count, 2);
+        assert_eq!(
+            fs::read_to_string(ws.join("foo/bar.txt")).unwrap(),
+            "nested\n"
+        );
+    }
+
+    #[test]
+    fn finalize_handles_000_upper_entries_empty_dir_counts_trailing_newline_and_nested_git() {
+        assert!(is_sensitive_path("sub/.git/hooks/pre-commit", false));
+        assert!(is_sensitive_path("sub/.ukai/state", false));
+
+        let diff = unified_diff_lines("a.txt", Some("hello"), Some("hello\n"));
+        assert!(
+            diff.contains("No newline at end of file") && diff.contains("+hello\n"),
+            "trailing newline change must emit a real hunk: {diff}"
+        );
+
+        let tmp = TempDir::new().unwrap();
+        let ws = tmp.path().join("ws");
+        let data = tmp.path().join("data");
+        let att_id = "att_00000000-0000-4000-8000-000000000006";
+        let att_dir = data.join("attempts").join(att_id);
+        let upper = att_dir.join("overlay/upper");
+
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(upper.join("empty_dir")).unwrap();
+        fs::create_dir_all(upper.join("locked")).unwrap();
+        fs::write(upper.join("locked/secret.txt"), b"data\n").unwrap();
+        fs::set_permissions(
+            upper.join("locked/secret.txt"),
+            fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+        fs::set_permissions(upper.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+
+        let manifest = finalize_attempt(&att_dir, att_id, &ws).unwrap();
+        // empty_dir (standalone dir) + locked/secret.txt (file) = 2 added
+        assert_eq!(manifest.added, 2, "standalone empty_dir must be counted: {manifest:?}");
+        let secret_change = manifest
+            .changes
+            .iter()
+            .find(|c| c.path == "locked/secret.txt")
+            .unwrap();
+        assert_eq!(secret_change.mode, Some(0o000));
+        let locked_change = manifest.changes.iter().find(|c| c.path == "locked").unwrap();
+        assert_eq!(locked_change.mode, Some(0o000));
     }
 }

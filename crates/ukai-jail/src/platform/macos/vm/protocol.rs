@@ -34,6 +34,16 @@ pub const JOURNAL_EXPORT_CONTRACT: &str = "ukai.vm.guest-journal/1";
 pub const NATIVE_PROGRAM_CONTRACT: &str = "ukai.vm.guest-native-launch/1";
 pub const SAMPLED_EXPOSURE_CONTRACT_V2: &str = "ukai.vm.sampled-exposure/2";
 pub const SAMPLED_EXPOSURE_CONTRACT: &str = "ukai.vm.sampled-exposure/3";
+/// Host-side credential vault and egress proxy relayed over vsock port 1025.
+pub const HOST_VAULT_PROXY_CONTRACT: &str = "ukai.vm.host-vault-proxy/1";
+/// Extended policy carry (walls > 300s, limits, env, deny-read, ro, trace, cwd, commands).
+pub const POLICY_CARRY_CONTRACT: &str = "ukai.vm.policy-carry/1";
+/// Interactive PTY relay over vsock (stdin, stdout, SIGWINCH resize).
+pub const PTY_CONTRACT: &str = "ukai.vm.pty/1";
+/// Copy-on-write isolated workspace (`--isolate`) over read-only virtio-fs share.
+pub const ISOLATE_CONTRACT: &str = "ukai.vm.isolate/1";
+/// Dedicated host-listening vsock port for proxied guest egress.
+pub const PROXY_VSOCK_PORT: u32 = 1025;
 
 /// Contracts the running guest declared in its Session reply. Optional fields
 /// keep old noncredential guests usable; absent or unknown versions never
@@ -50,6 +60,14 @@ pub struct GuestContracts {
     pub native_program: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampled_exposure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_vault_proxy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_carry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pty: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolate: Option<String>,
 }
 
 /// Value-free native launch request. Paths come from the bound catalog, never
@@ -86,18 +104,36 @@ pub struct NativeProgramBinding {
 }
 
 impl GuestContracts {
-    /// A catalog-absent literal Session may advertise only the known base pair.
+    fn valid_phase3_extensions(&self) -> bool {
+        self.host_vault_proxy
+            .as_deref()
+            .is_none_or(|v| v == HOST_VAULT_PROXY_CONTRACT)
+            && self
+                .policy_carry
+                .as_deref()
+                .is_none_or(|v| v == POLICY_CARRY_CONTRACT)
+            && self.pty.as_deref().is_none_or(|v| v == PTY_CONTRACT)
+            && self
+                .isolate
+                .as_deref()
+                .is_none_or(|v| v == ISOLATE_CONTRACT)
+    }
+
+    /// A catalog-absent literal Session may advertise only the known base pair
+    /// (plus exact known Phase 3 extensions).
     #[must_use]
     pub fn supports_literal_session(&self) -> bool {
         self.supports_credentials()
             && self.native_program.is_none()
             && self.sampled_exposure.is_none()
+            && self.valid_phase3_extensions()
     }
 
     /// Known metadata permits literal service use, not a current native Run.
     #[must_use]
     pub fn supports_native_session(&self) -> bool {
         self.supports_credentials()
+            && self.valid_phase3_extensions()
             && self.native_program.as_deref() == Some(NATIVE_PROGRAM_CONTRACT)
             && matches!(
                 self.sampled_exposure.as_deref(),
@@ -114,6 +150,31 @@ impl GuestContracts {
     pub fn supports_credentials(&self) -> bool {
         self.secret_revocation.as_deref() == Some(SECRET_REVOCATION_CONTRACT)
             && self.journal_export.as_deref() == Some(JOURNAL_EXPORT_CONTRACT)
+    }
+
+    /// Whether the guest supports routing proxied traffic over vsock port 1025
+    /// to the macOS host proxy and vault (raw secrets stay on host).
+    #[must_use]
+    pub fn supports_host_vault_proxy(&self) -> bool {
+        self.host_vault_proxy.as_deref() == Some(HOST_VAULT_PROXY_CONTRACT)
+    }
+
+    /// Whether the guest supports full policy forwarding (`PolicyCarry`).
+    #[must_use]
+    pub fn supports_policy_carry(&self) -> bool {
+        self.policy_carry.as_deref() == Some(POLICY_CARRY_CONTRACT)
+    }
+
+    /// Whether the guest supports interactive PTY sessions over vsock.
+    #[must_use]
+    pub fn supports_pty(&self) -> bool {
+        self.pty.as_deref() == Some(PTY_CONTRACT)
+    }
+
+    /// Whether the guest supports `--isolate` CoW overlayfs + artifact export.
+    #[must_use]
+    pub fn supports_isolate(&self) -> bool {
+        self.isolate.as_deref() == Some(ISOLATE_CONTRACT)
     }
 }
 
@@ -137,9 +198,12 @@ pub const MAX_FILES: usize = 5000;
 /// The most bytes one attempt stages in total (the preview's limit).
 pub const MAX_STAGED: u64 = 32 * 1024 * 1024;
 
-/// The wall budget one guest attempt may take, in seconds: the preview's
-/// grammar.
-pub const WALL_MAX: u32 = 300;
+/// The wall budget a legacy 2026-11-15 guest image without `policy_carry`
+/// accepts, in seconds.
+pub const LEGACY_WALL_MAX: u32 = 300;
+
+/// The maximum wall budget one guest attempt may take, in seconds (24 hours).
+pub const WALL_MAX: u32 = 86_400;
 
 /// The profiles the guest jail accepts, the preview's two.
 /// The guest jail's profiles, as the wire names them. `agent` runs the
@@ -310,6 +374,95 @@ pub struct LiveShareFacts {
     pub normalization_fold: bool,
 }
 
+/// Host-side proxy and vault descriptor carried on `ToVm::Prepare` when the
+/// guest supports [`HOST_VAULT_PROXY_CONTRACT`].
+///
+/// Raw secrets and the CA private key never cross this wire — only the public
+/// CA PEM and `vault:<attempt>:<id>` placeholder variables reach the guest.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostProxySpec {
+    /// Host-listening vsock port (`PROXY_VSOCK_PORT` = 1025).
+    pub vsock_port: u32,
+    /// Host-only private Unix socket path consumed by `ukai-vm` and stripped
+    /// before forwarding to the guest controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket_path: Option<String>,
+    /// Ephemeral public CA certificate PEM (never a private key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_pem: Option<String>,
+    /// Placeholder environment bindings (`(VAR_NAME, "vault:<attempt>:<id>")`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
+}
+
+/// Interactive PTY dimensions requested for a warm VM attempt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PtySpec {
+    pub rows: u16,
+    pub cols: u16,
+}
+
+/// One resource limit ceiling carried to the guest jail besides `wall`.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestLimitArg {
+    pub key: String,
+    pub value: String,
+    #[serde(default)]
+    pub required: bool,
+}
+
+/// Command deny/forbid rules carried to the guest jail.
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestCommands {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbid: Vec<String>,
+}
+
+/// Extended policy fields carried to a guest that advertises
+/// [`POLICY_CARRY_CONTRACT`]. Every field is optional/defaulted so legacy
+/// guests continue to parse older frames unchanged.
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyCarry {
+    /// Observation mode (`"on"` or `"off"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe: Option<String>,
+    /// Workspace mode (`"in_place"` or `"isolated"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_mode: Option<String>,
+    /// Workspace-relative working directory (omitted when workspace root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Workspace-relative `--deny-read` paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_read: Vec<String>,
+    /// Workspace-relative `--ro` paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only: Vec<String>,
+    /// Protected-segment coverage (`"root_only"` or `"existing_and_root"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_coverage: Option<String>,
+    /// Resource ceilings besides `wall`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<GuestLimitArg>,
+    /// Admitted environment bindings (`TERM`, `LANG`, `LC_ALL`, `TZ`, plus
+    /// launch-profile environment bindings).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
+    /// Command deny/forbid rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<GuestCommands>,
+    /// Guest-side `--toolchain` preset names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toolchains: Vec<String>,
+}
+
 /// Host → vm, one attempt session.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -326,7 +479,8 @@ pub enum ToVm {
         wall_seconds: u32,
         /// The argv, each element base64: a byte argv, never a shell string.
         argv: Vec<String>,
-        /// The ephemeral credentials, if the policy declares any.
+        /// The ephemeral credentials, if the policy declares any (empty when
+        /// `host_proxy` runs the vault on the macOS host).
         #[serde(default)]
         secrets: Vec<SecretEntry>,
         /// The canonical allow-host rules of a proxy policy (the `agent`
@@ -335,17 +489,22 @@ pub enum ToVm {
         /// workload starts.
         #[serde(default)]
         allow_hosts: Vec<String>,
-        /// The launch declaration a vaulted policy runs (J18 §6:
-        /// credentials cross over vsock once per attempt and are never on
-        /// the guest disk): its name and the TOML generated from the
-        /// snapshot, whose credential sources name the guest's tmpfs
-        /// staging path; the values themselves are the secret entries.
-        /// `None` runs without a launch profile.
+        /// The launch declaration a vaulted policy runs (legacy guest-staged
+        /// mode; `None` when the host runs the vault or without credentials).
         #[serde(default)]
         launch: Option<LaunchDeclaration>,
         /// A catalog-native launch is mutually exclusive with generated TOML.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         native_program: Option<GuestLaunchIntent>,
+        /// Extended policy carry for upgraded guests (`POLICY_CARRY_CONTRACT`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        policy: Option<PolicyCarry>,
+        /// Interactive PTY configuration (`PTY_CONTRACT`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pty: Option<PtySpec>,
+        /// Host-side proxy & vault specification (`HOST_VAULT_PROXY_CONTRACT`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_proxy: Option<HostProxySpec>,
     },
     /// One workspace file.
     Put(Put),
@@ -355,6 +514,10 @@ pub enum ToVm {
     /// Revoke the already-staged sources of this released attempt. No value
     /// or replacement crosses; the guest removes them and acknowledges IDs.
     RevokeSecrets { ids: Vec<String> },
+    /// Raw interactive terminal input bytes (base64) relayed to the guest PTY.
+    Stdin { data: String },
+    /// Interactive terminal resize (`SIGWINCH`) relayed to the guest PTY.
+    Resize { rows: u16, cols: u16 },
 }
 
 /// A guest-controller statement connecting a guest jail receipt to this host run.
@@ -597,6 +760,14 @@ pub enum FromControl {
         /// adapter every proxied connection would refuse at the dial.
         #[serde(default)]
         guest_nat: bool,
+        /// Whether the live workspace virtio-fs share was attached read-only
+        /// (for `--isolate` CoW overlay runs).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        live_workspace_read_only: bool,
+        /// Whether `ukai-vm` is serving the host-side vsock proxy ingress
+        /// listener (port 1025), allowing proxied runs with zero guest NAT.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        host_proxy_ready: bool,
     },
     /// An orderly stop was requested; the guest and its service end.
     Stopping {
@@ -643,6 +814,7 @@ mod tests {
                 journal_export: Some(JOURNAL_EXPORT_CONTRACT.into()),
                 native_program: Some(NATIVE_PROGRAM_CONTRACT.into()),
                 sampled_exposure: Some(sampling.into()),
+                ..GuestContracts::default()
             };
             assert!(contracts.supports_native_session());
             assert_eq!(contracts.sampled_exposure.as_deref(), Some(sampling));
@@ -694,6 +866,38 @@ mod tests {
                 }],
                 allow_hosts: vec!["api.example.com:443".to_owned()],
                 launch: None,
+                policy: Some(PolicyCarry {
+                    observe: Some("off".to_owned()),
+                    workspace_mode: Some("isolated".to_owned()),
+                    cwd: Some("sub".to_owned()),
+                    deny_read: vec!["secret".to_owned()],
+                    read_only: vec!["docs".to_owned()],
+                    protected_coverage: Some("root_only".to_owned()),
+                    limits: vec![GuestLimitArg {
+                        key: "mem".to_owned(),
+                        value: "1GiB".to_owned(),
+                        required: false,
+                    }],
+                    env: vec![("TERM".to_owned(), "xterm-256color".to_owned())],
+                    commands: Some(GuestCommands {
+                        deny: vec!["rm -rf".to_owned()],
+                        forbid: Vec::new(),
+                    }),
+                    toolchains: vec!["rust".to_owned()],
+                }),
+                pty: Some(PtySpec {
+                    rows: 40,
+                    cols: 120,
+                }),
+                host_proxy: Some(HostProxySpec {
+                    vsock_port: PROXY_VSOCK_PORT,
+                    socket_path: Some("/tmp/host-proxy.sock".to_owned()),
+                    ca_pem: Some("-----BEGIN CERTIFICATE-----\n".to_owned()),
+                    env: vec![(
+                        "API_TOKEN".to_owned(),
+                        "vault:att_00000000-0000-4000-8000-000000000001:api".to_owned(),
+                    )],
+                }),
             },
             ToVm::Put(Put {
                 path: "dir/input.txt".to_owned(),
@@ -701,6 +905,13 @@ mod tests {
                 data: encode_data(b"hello\n"),
             }),
             ToVm::Run,
+            ToVm::Stdin {
+                data: encode_data(b"ls\n"),
+            },
+            ToVm::Resize {
+                rows: 50,
+                cols: 140,
+            },
         ];
         for frame in &frames {
             let line = encode(frame).expect("encodes");
@@ -721,6 +932,10 @@ mod tests {
                     native_program: None,
                     secret_revocation: Some(SECRET_REVOCATION_CONTRACT.into()),
                     journal_export: Some(JOURNAL_EXPORT_CONTRACT.into()),
+                    host_vault_proxy: Some(HOST_VAULT_PROXY_CONTRACT.into()),
+                    policy_carry: Some(POLICY_CARRY_CONTRACT.into()),
+                    pty: Some(PTY_CONTRACT.into()),
+                    isolate: Some(ISOLATE_CONTRACT.into()),
                 }),
             },
             FromVm::Prepared {
@@ -785,6 +1000,8 @@ mod tests {
             live_workspace: None,
             live_workspace_facts: None,
             guest_nat: false,
+            live_workspace_read_only: false,
+            host_proxy_ready: true,
         };
         let line = encode(&status).expect("encodes");
         assert_eq!(decode::<FromControl>(&line).as_ref(), Ok(&status));

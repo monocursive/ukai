@@ -1187,6 +1187,8 @@ fn agent_and_vault(
         let (ca, vault) = stage_vault(bplan, &plan.attempt_id, &plan.attempt_dir, handoff)?;
         agent.configure_vault(vault);
         vault_ca = Some(ca);
+    } else if agent.is_some() {
+        vault_ca = stage_external_vault(bplan, &plan.attempt_dir)?;
     }
     Ok((agent, vault_ca))
 }
@@ -1380,6 +1382,143 @@ fn stage_vault(
 
 /// The vault CA's name in the attempt directory.
 const VAULT_CA_NAME: &str = "vault-ca.pem";
+
+/// Stages the macOS host vault's **public** CA certificate and placeholder env
+/// bindings when the guest VM controller runs Linux `ukai-jail` in host-vault
+/// mode (`UKAI_VM_EXTERNAL_CA_PEM` / `UKAI_VM_EXTERNAL_PLACEHOLDERS`).
+///
+/// Raw secrets and CA private keys never enter the guest; this refuses any PEM
+/// containing `PRIVATE KEY` and any env binding whose value is not a `vault:`
+/// placeholder or whose name could affect dynamic linking or trust roots.
+fn stage_external_vault(
+    bplan: &mut BwrapPlan,
+    attempt_dir: &Path,
+) -> Result<Option<PinnedBind>, JailError> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    const MAX_EXTERNAL_FILE: u64 = 64 * 1024;
+    let open_regular = |path: &Path, label: &str| -> Result<Vec<u8>, JailError> {
+        if !path.is_absolute() {
+            return Err(preparing(
+                ErrorCode::InvalidConfig,
+                format!("external {label} path must be absolute"),
+            ));
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|e| {
+                preparing(
+                    ErrorCode::CredentialUnavailable,
+                    format!("external {label} cannot be opened: {e}"),
+                )
+            })?;
+        let meta = file.metadata().map_err(|e| {
+            preparing(
+                ErrorCode::CredentialUnavailable,
+                format!("external {label} cannot be inspected: {e}"),
+            )
+        })?;
+        if !meta.is_file() || meta.len() > MAX_EXTERNAL_FILE {
+            return Err(preparing(
+                ErrorCode::CredentialUnavailable,
+                format!("external {label} must be a bounded regular file"),
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_EXTERNAL_FILE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| {
+                preparing(
+                    ErrorCode::CredentialUnavailable,
+                    format!("external {label} cannot be read: {e}"),
+                )
+            })?;
+        if bytes.len() as u64 > MAX_EXTERNAL_FILE {
+            return Err(preparing(
+                ErrorCode::CredentialUnavailable,
+                format!("external {label} exceeds size bound"),
+            ));
+        }
+        Ok(bytes)
+    };
+
+    if let Some(path) = std::env::var_os("UKAI_VM_EXTERNAL_PLACEHOLDERS")
+        && !path.is_empty()
+    {
+        let raw = open_regular(Path::new(&path), "placeholder list")?;
+        let pairs: Vec<(String, String)> = serde_json::from_slice(&raw).map_err(|e| {
+            preparing(
+                ErrorCode::InvalidConfig,
+                format!("external vault placeholders failed to parse: {e}"),
+            )
+        })?;
+        for (name, value) in pairs {
+            let valid_name = !name.is_empty()
+                && name.len() <= 128
+                && !name.as_bytes()[0].is_ascii_digit()
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !name.starts_with("LD_")
+                && name != "PATH"
+                && !crate::vault::CA_TRUST_NAMES.contains(&name.as_str());
+            if !valid_name
+                || !value.starts_with("vault:")
+                || !crate::vault::valid_value(value.as_bytes())
+            {
+                return Err(preparing(
+                    ErrorCode::InvalidConfig,
+                    "external vault placeholder entry rejected by safety checks",
+                ));
+            }
+            bplan
+                .env
+                .retain(|(existing, _)| existing.as_os_str() != std::ffi::OsStr::new(&name));
+            bplan.env.push((name.into(), value.into()));
+        }
+    }
+
+    let Some(ca_path) = std::env::var_os("UKAI_VM_EXTERNAL_CA_PEM").filter(|v| !v.is_empty())
+    else {
+        return Ok(None);
+    };
+    let ca_bytes = open_regular(Path::new(&ca_path), "public CA")?;
+    let ca_text = std::str::from_utf8(&ca_bytes).map_err(|_| {
+        preparing(
+            ErrorCode::CredentialUnavailable,
+            "external public CA is not UTF-8 PEM",
+        )
+    })?;
+    if !ca_text.contains("-----BEGIN CERTIFICATE-----") || ca_text.contains("PRIVATE KEY") {
+        return Err(preparing(
+            ErrorCode::CredentialUnavailable,
+            "external public CA must contain only public certificates",
+        ));
+    }
+    let vault_io = |e| {
+        preparing(
+            ErrorCode::CredentialUnavailable,
+            format!("external vault public CA cannot be staged: {e}"),
+        )
+    };
+    let dir = crate::state::anchored::Dir::open_trusted(attempt_dir).map_err(vault_io)?;
+    let ca = PinnedBind::write(
+        &dir,
+        attempt_dir,
+        VAULT_CA_NAME,
+        &ca_bytes,
+        Placement::Bind(PathBuf::from("/run/ukai/vault-ca.pem")),
+    )
+    .map_err(vault_io)?;
+    for name in crate::vault::CA_TRUST_NAMES {
+        bplan.env.retain(|(key, _)| key != name);
+        bplan
+            .env
+            .push((name.into(), ca.destination().as_os_str().to_owned()));
+    }
+    Ok(Some(ca))
+}
 
 /// Operator grants are enforced, not merely recorded (I02, north-star §4.2):
 /// read-only grants become additional ro-binds at their resolved paths,

@@ -325,6 +325,56 @@ impl AttemptConnection {
         self.stream.shutdown(std::net::Shutdown::Write)
     }
 
+    /// Whether a complete NDJSON line is already buffered in memory.
+    #[must_use]
+    pub fn has_buffered_line(&self) -> bool {
+        self.buffer.contains(&b'\n')
+    }
+
+    /// Polls both this attempt socket and an interactive terminal descriptor
+    /// `stdin_fd` until either is readable, a signal interrupts `poll`
+    /// (`SIGWINCH`), or `timeout` expires. Returns `(socket_ready, stdin_ready)`.
+    ///
+    /// # Errors
+    /// A `poll` error other than `EINTR`.
+    pub fn poll_with_stdin(
+        &self,
+        stdin_fd: std::os::fd::RawFd,
+        timeout: Duration,
+    ) -> std::io::Result<(bool, bool)> {
+        use std::os::fd::AsRawFd as _;
+        let millis = if self.has_buffered_line() {
+            0
+        } else {
+            i32::try_from(timeout.as_millis().max(1)).unwrap_or(i32::MAX)
+        };
+        let mut fds = [
+            libc::pollfd {
+                fd: self.stream.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stdin_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: `fds` is a valid 2-element `pollfd` array with live fds.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) };
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                return Ok((self.has_buffered_line(), false));
+            }
+            return Err(error);
+        }
+        let sock_ready = self.has_buffered_line()
+            || (fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0;
+        let stdin_ready = (fds[1].revents & libc::POLLIN) != 0;
+        Ok((sock_ready, stdin_ready))
+    }
+
     /// Reads one frame, or reports silence or end, within `timeout`.
     ///
     /// # Errors
@@ -514,6 +564,7 @@ mod tests {
                     native_program: None,
                     secret_revocation: Some(protocol::SECRET_REVOCATION_CONTRACT.into()),
                     journal_export: Some(protocol::JOURNAL_EXPORT_CONTRACT.into()),
+                    ..protocol::GuestContracts::default()
                 }),
             };
             let line = encode(&ready).expect("encodes");

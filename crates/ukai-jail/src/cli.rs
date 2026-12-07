@@ -97,9 +97,20 @@ pub const VERBS: &[&str] = &[
 /// served by the `ukai-vm` host program.
 #[derive(Debug, Subcommand)]
 pub enum VmCommand {
+    /// Inspect the per-operator warm guest state and image readiness; exits 0
+    /// whether warm or stopped.
+    Status(VmStatusArgs),
     /// Ask the running `ukai-vm` to stop its warm guest; exits 0 when none
     /// is running.
     Stop(VmStopArgs),
+}
+
+/// `ukai-jail vm status`.
+#[derive(Debug, Args)]
+pub struct VmStatusArgs {
+    /// Print JSON on stdout instead of text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `ukai-jail vm stop`.
@@ -489,13 +500,13 @@ pub struct RunArgs {
     #[cfg_attr(
         target_os = "macos",
         arg(
-            help = "Require a kernel-bound attempt lifetime; native macOS cannot provide it and VM policy enforcement is unavailable in this build"
+            help = "Require a kernel-bound attempt lifetime; not provided on native macOS or inside the warm VM"
         )
     )]
     #[arg(long = "lifetime", value_name = "kernel-bound", value_parser = ["kernel-bound"])]
     pub lifetime_boundary: Option<String>,
-    /// Select the macOS VM tier. Policy enforcement is unavailable in this
-    /// build, so a run refuses before starting a workload.
+    /// Explicitly require the macOS warm microVM backend (selected automatically
+    /// whenever a prepared VM image is installed).
     #[cfg(target_os = "macos")]
     #[arg(long = "vm")]
     pub vm: bool,
