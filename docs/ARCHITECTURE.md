@@ -32,7 +32,7 @@ Ukai is a zero-secret-exposure sandbox for coding agents—locally (`ukai claude
 
 ## Phased Delivery
 
-- **Phase 1 (Current — `feat/end-form-phase-1`):** Retire J16/J17 native macOS ES custody; fix non-traced `exec_unconfirmed`; switch default observation to chokepoint mode with `--trace`; add O(1) `root_only` default protection; upgrade `codex`, `opencode`, and `gemini` to vault parity & remove 12 stub/obsolete profile files; add Ubuntu 24.04 `doctor --fix` guidance and static `musl` packaging support.
-- **Phase 2:** `--isolate` CoW `overlayfs` workspace mode, `diff`/`apply`/sensitive-path guard, capability-level toolchain presets, `init`/`allow`, and CI Action upgrade.
+- **Phase 1 (Committed — `feat/end-form-phase-1`):** Retired J16/J17 native macOS ES custody; fixed non-traced `exec_unconfirmed`; switched default observation to chokepoint mode with `--trace`; added O(1) `root_only` default protection; upgraded `codex`, `opencode`, and `gemini` to vault parity & removed 12 stub/obsolete profile files; added Ubuntu 24.04 `doctor --fix` guidance and static `musl` packaging support.
+- **Phase 2 (Current — `feat/end-form-phase-2`):** `--isolate` CoW `overlayfs` workspace mode (`unprivileged_overlayfs` probe), `diff`/`apply`/`discard` with sensitive-path guard and hard `.git/**`/`.ukai/**` blocking, overlay summary & actionable hints, capability-level `--toolchain` (`rust`, `python`, `node`, `go`) & opt-in TLS-only `--registry` (`crates`, `pypi`, `npm`, `go`) presets, `init`/`allow` (`host`, `path`, `project`) with digest-pinned `[requests]` approvals, and GitHub Action `isolate`/`toolchains`/`registries` + patch artifact support.
 - **Phase 3:** Host-side vault proxy over vsock, full policy/PTY forwarding on the warm macOS microVM, and signed/notarized Apple Silicon `ukai` installer.
 - **Phase 4:** Promote `ukai` to the single binary, archive `fleet/`, freeze `ukai-ledger`, deprecate `--profile none`, and ship Homebrew + `.deb` distribution.

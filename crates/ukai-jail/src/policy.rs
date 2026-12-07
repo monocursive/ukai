@@ -291,6 +291,45 @@ impl ProtectedCoverage {
     }
 }
 
+/// How the workspace is exposed to the child when writable.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    /// Writes go directly to the host workspace (default).
+    #[default]
+    InPlace,
+    /// Copy-on-write overlay over the read-only host workspace; changes stay
+    /// in attempt-private storage until reviewed and applied.
+    Isolated,
+}
+
+impl WorkspaceMode {
+    /// Every workspace mode.
+    pub const ALL: [WorkspaceMode; 2] = [WorkspaceMode::InPlace, WorkspaceMode::Isolated];
+
+    /// The wire spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorkspaceMode::InPlace => "in_place",
+            WorkspaceMode::Isolated => "isolated",
+        }
+    }
+
+    /// Parses the wire spelling.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.as_str() == text)
+    }
+
+    /// Whether this is the default in-place mode (omitted from snapshots so
+    /// existing policy digests remain unchanged).
+    #[must_use]
+    pub fn is_in_place(&self) -> bool {
+        *self == WorkspaceMode::InPlace
+    }
+}
+
 /// `filesystem` field group of the snapshot.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -305,6 +344,9 @@ pub struct FilesystemSnapshot {
     pub protected_segments: Vec<String>,
     /// The coverage the policy requires.
     pub protected_coverage: ProtectedCoverage,
+    /// Workspace mutation mode (`in_place` omitted so existing digests stay stable).
+    #[serde(default, skip_serializing_if = "WorkspaceMode::is_in_place")]
+    pub workspace_mode: WorkspaceMode,
 }
 
 /// `network` field group of the snapshot.
@@ -1057,6 +1099,8 @@ pub struct PolicyDelta {
     pub deny_read: Vec<Vec<u8>>,
     /// `filesystem.protected_coverage`.
     pub protected_coverage: Option<ProtectedCoverage>,
+    /// `filesystem.workspace_mode`.
+    pub workspace_mode: Option<WorkspaceMode>,
     /// `network.mode`.
     pub network_mode: Option<NetworkMode>,
     /// Raw `network.allow` entries.
@@ -1169,6 +1213,7 @@ struct Authority {
     deny_read: Vec<PathRef>,
     protected_coverage: ProtectedCoverage,
     protected_segments: Vec<String>,
+    workspace_mode: WorkspaceMode,
     network_mode: NetworkMode,
     network_allow: Vec<HostRule>,
     limits: Ceilings,
@@ -1506,6 +1551,7 @@ pub fn resolve(inputs: &ResolveInputs) -> Result<Resolved, JailError> {
         deny_read: inputs.baseline.deny_read.clone(),
         protected_coverage: inputs.baseline.protected_coverage,
         protected_segments: inputs.baseline.protected_segments.clone(),
+        workspace_mode: WorkspaceMode::InPlace,
         network_mode: inputs.baseline.network_mode,
         network_allow: inputs.baseline.network_allow.clone(),
         limits: inputs.baseline.limits.clone(),
@@ -1672,6 +1718,7 @@ impl<'a> LayerStep<'a> {
             }
         }
         self.protected_coverage(resolution)?;
+        self.workspace_mode(resolution)?;
         self.network_mode(resolution)?;
         self.network_allow(resolution)?;
         self.limits(resolution)?;
@@ -1815,6 +1862,31 @@ impl<'a> LayerStep<'a> {
         }
         resolution.authority.protected_coverage = coverage;
         resolution.set_by(self.layer, key, Some(coverage.as_str().to_owned()));
+        Ok(())
+    }
+
+    /// `filesystem.workspace_mode`: a narrowing layer may tighten `in_place`
+    /// to `isolated`, never loosen `isolated` back to `in_place`.
+    fn workspace_mode(&self, resolution: &mut Resolution) -> Result<(), JailError> {
+        let Some(mode) = self.layer.delta.workspace_mode else {
+            return Ok(());
+        };
+        let key = format!("{}filesystem.workspace_mode", self.prefix);
+        if self.narrowing
+            && mode == WorkspaceMode::InPlace
+            && self.base.workspace_mode == WorkspaceMode::Isolated
+        {
+            return Err(refuse(
+                ErrorCode::PolicyWidening,
+                &key,
+                format!(
+                    "{} widens workspace mode from `isolated` to `in_place`",
+                    self.layer.origin.label()
+                ),
+            ));
+        }
+        resolution.authority.workspace_mode = mode;
+        resolution.set_by(self.layer, key, Some(mode.as_str().to_owned()));
         Ok(())
     }
 
@@ -2093,6 +2165,7 @@ fn build_snapshot(
             deny_read: authority.deny_read.clone(),
             protected_segments: authority.protected_segments.clone(),
             protected_coverage: authority.protected_coverage,
+            workspace_mode: authority.workspace_mode,
         },
         network: NetworkSnapshot {
             mode: authority.network_mode,
@@ -2329,6 +2402,7 @@ mod tests {
             deny_read: vec![reference(RootToken::Workspace, "vendor/secrets")],
             protected_coverage: ProtectedCoverage::None,
             protected_segments: Vec::new(),
+            workspace_mode: WorkspaceMode::InPlace,
             network_mode: NetworkMode::None,
             network_allow: Vec::new(),
             limits: Ceilings::default(),

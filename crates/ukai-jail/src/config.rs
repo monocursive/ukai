@@ -15,10 +15,10 @@ use std::ffi::OsString;
 use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::network::{NetworkMode, Prefix};
-use crate::policy::{Ceiling, Ceilings, LimitKey, PolicyDelta, ProtectedCoverage};
+use crate::policy::{Ceiling, Ceilings, LimitKey, PolicyDelta, ProtectedCoverage, WorkspaceMode};
 use crate::records::{
     ErrorCode, ErrorStage, EvidenceMode, JailError, ObserveMode, Remediation, SCHEMA_POLICY,
 };
@@ -131,6 +131,8 @@ pub struct FilesystemSection {
     pub deny_read: Vec<String>,
     /// `filesystem.protected_coverage`.
     pub protected_coverage: Option<String>,
+    /// `filesystem.workspace_mode` (`in_place` or `isolated`).
+    pub workspace_mode: Option<String>,
 }
 
 /// `[network]` in a policy file.
@@ -232,6 +234,14 @@ pub struct JailSection {
     /// `jail.terminal`: `"detach"` keeps every run detached (J14,
     /// jail-interactive-sessions.md §3.2 condition 2); `config.toml` only.
     pub terminal: Option<crate::terminal::Choice>,
+    /// `jail.toolchains`: capability-level toolchain presets (`rust`, `python`,
+    /// `node`, `go`); `config.toml` only (projects use `[requests]`).
+    #[serde(default)]
+    pub toolchains: Vec<String>,
+    /// `jail.registries`: opt-in TLS-only package registry host groups
+    /// (`crates`, `pypi`, `npm`, `go`); `config.toml` only (projects use `[requests]`).
+    #[serde(default)]
+    pub registries: Vec<String>,
 }
 
 /// `[jail_host.network]`: host configuration, forbidden in project files.
@@ -263,12 +273,45 @@ pub struct OperatorConfig {
     pub jail_host: Option<JailHostSection>,
 }
 
+/// `[requests]` in a workspace-root `ukai.toml`: untrusted project authority
+/// requests that never take effect until approved by exact SHA-256 digest via
+/// `ukai-jail allow project`.
+#[derive(Clone, Default, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestsSection {
+    /// Requested capability-level toolchain presets (`rust`, `python`, `node`, `go`).
+    #[serde(default)]
+    pub toolchains: Vec<String>,
+    /// Requested opt-in TLS-only package registry groups (`crates`, `pypi`, `npm`, `go`).
+    #[serde(default)]
+    pub registries: Vec<String>,
+    /// Requested additional proxy host rules (`HOST[:PORT]`).
+    #[serde(default)]
+    pub allow_hosts: Vec<String>,
+    /// Requested additional read-only host paths.
+    #[serde(default)]
+    pub read_only: Vec<String>,
+}
+
+impl RequestsSection {
+    /// True when no requests are declared.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.toolchains.is_empty()
+            && self.registries.is_empty()
+            && self.allow_hosts.is_empty()
+            && self.read_only.is_empty()
+    }
+}
+
 /// The workspace-root `ukai.toml`.
 #[derive(Clone, Default, PartialEq, Eq, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
     /// The project's narrowing section.
     pub jail: Option<JailSection>,
+    /// Optional authority requests requiring digest-pinned operator approval.
+    pub requests: Option<RequestsSection>,
 }
 
 /// Parses a selected operator profile file.
@@ -318,7 +361,7 @@ struct ForbiddenKey {
 /// project file can only narrow: `profile` and `extends` would choose the
 /// base authority, which §6.3 refuses as widening, and command rules are
 /// the operator's.
-const FORBIDDEN_KEYS: [ForbiddenKey; 6] = [
+const FORBIDDEN_KEYS: [ForbiddenKey; 8] = [
     ForbiddenKey {
         table: JailTable::OperatorConfig,
         key: "extends",
@@ -362,6 +405,22 @@ const FORBIDDEN_KEYS: [ForbiddenKey; 6] = [
         present: |jail| jail.terminal.is_some(),
         code: ErrorCode::InvalidConfig,
         message: "`terminal` is an operator preference for config.toml, not a project setting",
+    },
+    ForbiddenKey {
+        table: JailTable::ProjectFile,
+        key: "toolchains",
+        present: |jail| !jail.toolchains.is_empty(),
+        code: ErrorCode::PolicyWidening,
+        message: "`toolchains` may not appear under `[jail]` in a project file; declare them \
+                  under `[requests]` and approve with `ukai-jail allow project`",
+    },
+    ForbiddenKey {
+        table: JailTable::ProjectFile,
+        key: "registries",
+        present: |jail| !jail.registries.is_empty(),
+        code: ErrorCode::PolicyWidening,
+        message: "`registries` may not appear under `[jail]` in a project file; declare them \
+                  under `[requests]` and approve with `ukai-jail allow project`",
     },
 ];
 
@@ -459,6 +518,14 @@ pub fn delta_from_sections(
             invalid(
                 &format!("{prefix}filesystem.protected_coverage"),
                 format!("unknown protected coverage `{coverage}`"),
+            )
+        })?);
+    }
+    if let Some(mode) = &filesystem.workspace_mode {
+        delta.workspace_mode = Some(WorkspaceMode::parse(mode).ok_or_else(|| {
+            invalid(
+                &format!("{prefix}filesystem.workspace_mode"),
+                format!("unknown workspace mode `{mode}`; expected `in_place` or `isolated`"),
             )
         })?);
     }

@@ -12,8 +12,8 @@ use ukai_jail::capability::Capability;
 #[cfg(target_os = "macos")]
 use ukai_jail::cli::VmCommand;
 use ukai_jail::cli::{
-    Cli, Command, CredentialCommand, DoctorArgs, ExplainArgs, GcArgs, RunArgs, StateCommand,
-    TailArgs, VersionArgs,
+    AllowCommand, ApplyArgs, Cli, Command, CredentialCommand, DiffArgs, DiscardArgs, DoctorArgs,
+    ExplainArgs, GcArgs, InitArgs, RunArgs, StateCommand, TailArgs, VersionArgs,
 };
 use ukai_jail::config;
 use ukai_jail::observer::CoverageSummary;
@@ -85,6 +85,11 @@ fn main() -> ExitCode {
         Command::Tail(args) => tail(&context, &args),
         Command::Credential(command) => credential(&context, &command),
         Command::State(command) => state(&context, &command),
+        Command::Diff(args) => overlay_diff(&context, &args),
+        Command::Apply(args) => overlay_apply(&context, &args),
+        Command::Discard(args) => overlay_discard(&context, &args),
+        Command::Init(args) => project_init(&context, &args),
+        Command::Allow(command) => operator_allow(&context, &command),
         #[cfg(target_os = "macos")]
         Command::Vm(command) => vm(&context, &command),
     }
@@ -453,6 +458,259 @@ fn state_show_text(state: &ukai_jail::persistent::Listed) -> String {
         );
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// diff / apply / discard (--isolate)
+// ---------------------------------------------------------------------------
+
+fn resolve_overlay_for_cli(
+    context: &Context,
+    attempt_id: Option<&str>,
+    workspace: Option<&std::path::Path>,
+) -> Result<ukai_jail::overlay::ResolvedOverlay, JailError> {
+    let data_dir = ukai_jail::state::data_dir(&context.env_settings, context.home.as_deref())?;
+    let ws = supervisor::state_workspace(context, workspace)?;
+    ukai_jail::overlay::resolve_attempt(&data_dir, &ws, attempt_id)
+}
+
+fn overlay_diff(context: &Context, args: &DiffArgs) -> ExitCode {
+    let resolved = match resolve_overlay_for_cli(
+        context,
+        args.attempt_id.as_deref(),
+        args.workspace.as_deref(),
+    ) {
+        Ok(resolved) => resolved,
+        Err(error) => return fail(&error),
+    };
+    if args.json {
+        match serde_json::to_value(&resolved.manifest) {
+            Ok(value) => print_json(&value),
+            Err(err) => {
+                ukai_jail::diag!("ukai-jail: diff: could not encode JSON: {err}");
+                return ExitCode::from(1);
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+    if args.stat {
+        print!("{}", ukai_jail::overlay::format_stat(&resolved.manifest));
+        return ExitCode::SUCCESS;
+    }
+    let patch = match ukai_jail::overlay::read_patch(&resolved) {
+        Ok(patch) => patch,
+        Err(error) => return fail(&error),
+    };
+    if !resolved.manifest.blocked_paths.is_empty() {
+        ukai_jail::diag!(
+            "ukai-jail: warning: blocked path(s) touched (never auto-applied): {}",
+            resolved.manifest.blocked_paths.join(", ")
+        );
+    }
+    if !resolved.manifest.sensitive_paths.is_empty() {
+        ukai_jail::diag!(
+            "ukai-jail: warning: sensitive path(s) touched (requires --allow-sensitive on apply): {}",
+            resolved.manifest.sensitive_paths.join(", ")
+        );
+    }
+    let _ = std::io::stdout().write_all(patch.as_bytes());
+    ExitCode::SUCCESS
+}
+
+fn overlay_apply(context: &Context, args: &ApplyArgs) -> ExitCode {
+    let resolved = match resolve_overlay_for_cli(
+        context,
+        args.attempt_id.as_deref(),
+        args.workspace.as_deref(),
+    ) {
+        Ok(resolved) => resolved,
+        Err(error) => return fail(&error),
+    };
+    let report = match ukai_jail::overlay::apply_attempt(
+        &resolved,
+        ukai_jail::overlay::ApplyOptions {
+            allow_sensitive: args.allow_sensitive,
+            force: args.force,
+            dry_run: args.dry_run,
+        },
+    ) {
+        Ok(report) => report,
+        Err(error) => return fail(&error),
+    };
+    if !report.skipped_blocked.is_empty() {
+        ukai_jail::diag!(
+            "ukai-jail: blocked {} protected path(s) (not applied): {}",
+            report.skipped_blocked.len(),
+            report.skipped_blocked.join(", ")
+        );
+    }
+    if report.dry_run {
+        ukai_jail::diag!(
+            "ukai-jail: dry-run: would apply {} change(s) from {} to {}",
+            report.applied_count,
+            report.attempt_id,
+            report.workspace.display()
+        );
+    } else {
+        ukai_jail::diag!(
+            "ukai-jail: applied {} change(s) from {} to {}",
+            report.applied_count,
+            report.attempt_id,
+            report.workspace.display()
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+fn overlay_discard(context: &Context, args: &DiscardArgs) -> ExitCode {
+    let resolved = match resolve_overlay_for_cli(
+        context,
+        args.attempt_id.as_deref(),
+        args.workspace.as_deref(),
+    ) {
+        Ok(resolved) => resolved,
+        Err(error) => return fail(&error),
+    };
+    match ukai_jail::overlay::discard_attempt(&resolved) {
+        Ok(manifest) => {
+            ukai_jail::diag!(
+                "ukai-jail: discarded isolated overlay for {}",
+                manifest.attempt_id
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// init / allow (project [requests] approval and operator grant helpers)
+// ---------------------------------------------------------------------------
+
+fn project_init(context: &Context, args: &InitArgs) -> ExitCode {
+    let workspace = match supervisor::state_workspace(context, args.workspace.as_deref()) {
+        Ok(ws) => ws,
+        Err(error) => return fail(&error),
+    };
+    match ukai_jail::repo_approval::init_project(&workspace, args.force) {
+        Ok((path, detected)) => {
+            if detected.is_empty() {
+                ukai_jail::diag!(
+                    "ukai-jail: wrote {} (no toolchains detected; edit as needed)",
+                    path.display()
+                );
+            } else {
+                let names: Vec<&str> = detected.iter().map(|t| t.as_str()).collect();
+                ukai_jail::diag!(
+                    "ukai-jail: wrote {} (detected toolchains: {})",
+                    path.display(),
+                    names.join(", ")
+                );
+                ukai_jail::diag!(
+                    "ukai-jail: review {} and run `ukai-jail allow project --workspace {}` to \
+                     approve its [requests]",
+                    path.display(),
+                    workspace.display()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+fn operator_allow(context: &Context, command: &AllowCommand) -> ExitCode {
+    let config_dir =
+        match ukai_jail::state::config_dir(&context.env_settings, context.home.as_deref()) {
+            Ok(dir) => dir,
+            Err(error) => return fail(&error),
+        };
+    match command {
+        AllowCommand::Host(args) => {
+            let repo_ws = if args.global {
+                None
+            } else {
+                match supervisor::state_workspace(context, args.workspace.as_deref()) {
+                    Ok(ws) => Some(ws),
+                    Err(error) => return fail(&error),
+                }
+            };
+            match ukai_jail::repo_approval::allow_host(&config_dir, repo_ws.as_deref(), &args.host)
+            {
+                Ok((path, host, added)) => {
+                    if added {
+                        ukai_jail::diag!("ukai-jail: allowed host `{host}` in {}", path.display());
+                    } else {
+                        ukai_jail::diag!(
+                            "ukai-jail: host `{host}` is already allowed in {}",
+                            path.display()
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(&error),
+            }
+        }
+        AllowCommand::Path(args) => {
+            let repo_ws = if args.global {
+                None
+            } else {
+                match supervisor::state_workspace(context, args.workspace.as_deref()) {
+                    Ok(ws) => Some(ws),
+                    Err(error) => return fail(&error),
+                }
+            };
+            match ukai_jail::repo_approval::allow_path(
+                &config_dir,
+                &context.cwd,
+                repo_ws.as_deref(),
+                &args.path,
+                args.rw,
+            ) {
+                Ok((path, stored, added)) => {
+                    let kind = if args.rw { "read_write" } else { "read_only" };
+                    if added {
+                        ukai_jail::diag!(
+                            "ukai-jail: allowed {kind} path `{stored}` in {}",
+                            path.display()
+                        );
+                    } else {
+                        ukai_jail::diag!(
+                            "ukai-jail: {kind} path `{stored}` is already allowed in {}",
+                            path.display()
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(&error),
+            }
+        }
+        AllowCommand::Project(args) => {
+            let workspace = match supervisor::state_workspace(context, args.workspace.as_deref()) {
+                Ok(ws) => ws,
+                Err(error) => return fail(&error),
+            };
+            match ukai_jail::repo_approval::approve_project(&config_dir, &workspace, args.revoke) {
+                Ok((path, Some(normalized))) => {
+                    ukai_jail::diag!(
+                        "ukai-jail: approved project [requests] ({}) · digest {} · saved to {}",
+                        ukai_jail::repo_approval::format_requests_summary(&normalized),
+                        normalized.digest,
+                        path.display()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Ok((path, None)) => {
+                    ukai_jail::diag!(
+                        "ukai-jail: revoked project [requests] approval in {}",
+                        path.display()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(&error),
+            }
+        }
+    }
 }
 
 /// Terminal echo turned off on stdin for as long as this lives (a pasted
@@ -1021,6 +1279,13 @@ fn explain_text(report: &ExplainReport) -> String {
         "protected_coverage {}",
         snapshot.filesystem.protected_coverage.as_str()
     );
+    if !snapshot.filesystem.workspace_mode.is_in_place() {
+        let _ = writeln!(
+            out,
+            "workspace_mode {}",
+            snapshot.filesystem.workspace_mode.as_str()
+        );
+    }
     for key in ukai_jail::policy::LimitKey::ALL {
         if let Some(ceiling) = snapshot.limits.get(key) {
             let _ = writeln!(
@@ -1536,6 +1801,20 @@ fn doctor_fix_text(report: &DoctorReport) -> String {
         );
     }
 
+    if has_reason("overlayfs_unavailable") || has_unavailable_cap("workspace_isolation") {
+        printed = true;
+        let _ = writeln!(
+            out,
+            "- isolated workspace mode (`--isolate`): requires Linux >= 5.11 unprivileged overlayfs \
+             and bubblewrap >= 0.10.0 on a local filesystem (tmpfs/ext4/xfs/btrfs)."
+        );
+        let _ = writeln!(
+            out,
+            "  Verify your kernel supports userns overlay mounts (`uname -r`) and ensure your data \
+             directory (`UKAI_DATA_DIR`) is on a filesystem supporting overlayfs upperdir."
+        );
+    }
+
     if has_reason("ptrace_denied") || has_unavailable_cap("closed_set_observation") {
         printed = true;
         let _ = writeln!(
@@ -1903,6 +2182,13 @@ fn print_summary(receipt: &std::path::Path) {
         Ok(summary) => {
             for line in summary.terminal(receipt) {
                 ukai_jail::diag!("{line}");
+            }
+            if summary.overlay.is_none()
+                && let Some(host) = ukai_jail::summary::first_denied_host(&summary)
+            {
+                ukai_jail::diag!(
+                    "ukai-jail: next: allow blocked host with `ukai-jail allow host {host}`"
+                );
             }
         }
         Err(error) => {

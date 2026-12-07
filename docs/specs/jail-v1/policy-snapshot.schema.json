@@ -323,6 +323,13 @@
             "existing_and_root",
             "all_descendants"
           ]
+        },
+        "workspace_mode": {
+          "description": "Workspace mutation mode; omitted when in_place so existing digests stay stable.",
+          "enum": [
+            "in_place",
+            "isolated"
+          ]
         }
       },
       "required": [

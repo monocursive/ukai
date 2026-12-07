@@ -1716,8 +1716,14 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
         deny_read,
         protected_segments,
         protected_coverage,
+        workspace_mode,
     } = filesystem;
     let baseline_only = "the guest jail applies the profile's baseline only";
+    carried(
+        "filesystem.workspace_mode",
+        *workspace_mode == expected.filesystem.workspace_mode,
+        "isolated copy-on-write workspace mode is not yet carried across the VM boundary",
+    )?;
     carried(
         "filesystem.deny_read",
         *deny_read == expected.filesystem.deny_read,

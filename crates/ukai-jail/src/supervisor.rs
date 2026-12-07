@@ -471,12 +471,157 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
     layers.extend(environment_layer(&ctx.env_settings));
     // 4. Explicit CLI grants and limits.
     layers.extend(command_line_layer(ctx, args)?);
+    // 5a. Read project ukai.toml once (narrowing [jail] + optional [requests])
+    // and operator-owned per-repo approvals/grants under <config>/repos/.
+    let (project_narrow_layer, project_requests) = project_file_parts(&workspace)?;
+    let repo_approval_path = crate::repo_approval::approval_path(&config_dir, &workspace);
+    refuse_stale_trusted_file(&repo_approval_path, &epoch, "repos")?;
+    let repo_approval = read_operator_file(&repo_approval_path, "repos")?
+        .map(|text| crate::repo_approval::parse_approval_file(&text))
+        .transpose()?;
+    let approved_requests = if let Some(section) = project_requests.filter(|r| !r.is_empty()) {
+        let normalized = crate::repo_approval::normalize_requests(&section)?;
+        crate::repo_approval::verify_project_requests(
+            &workspace,
+            &normalized,
+            repo_approval.as_ref(),
+        )?;
+        Some(normalized)
+    } else {
+        None
+    };
+
+    // Per-repo explicit operator grants (`ukai-jail allow host/path --repo`).
+    if let Some(approval) = &repo_approval
+        && approval.workspace == workspace.to_string_lossy()
+    {
+        let allow_hosts = if profile == ProfileName::Agent {
+            approval.grants.allow_hosts.clone()
+        } else {
+            Vec::new()
+        };
+        let has_grants = !allow_hosts.is_empty()
+            || !approval.grants.read_only.is_empty()
+            || !approval.grants.read_write.is_empty();
+        if has_grants {
+            layers.push(Layer {
+                origin: LayerOrigin::OperatorConfig("repo-grants".to_owned()),
+                base_dir: None,
+                delta: PolicyDelta {
+                    read_only: approval
+                        .grants
+                        .read_only
+                        .iter()
+                        .map(|p| p.as_bytes().to_vec())
+                        .collect(),
+                    read_write: approval
+                        .grants
+                        .read_write
+                        .iter()
+                        .map(|p| p.as_bytes().to_vec())
+                        .collect(),
+                    network_allow: allow_hosts,
+                    ..PolicyDelta::default()
+                },
+            });
+        }
+    }
+
+    // Approved project `[requests]` (digest-pinned by operator).
+    if let Some(req) = &approved_requests {
+        let allow_hosts = if profile == ProfileName::Agent {
+            req.allow_hosts.clone()
+        } else {
+            Vec::new()
+        };
+        if !req.read_only.is_empty() || !allow_hosts.is_empty() {
+            layers.push(Layer {
+                origin: LayerOrigin::OperatorConfig("approved-project-requests".to_owned()),
+                base_dir: None,
+                delta: PolicyDelta {
+                    read_only: req.read_only.iter().map(|p| os_bytes(p)).collect(),
+                    network_allow: allow_hosts,
+                    ..PolicyDelta::default()
+                },
+            });
+        }
+    }
+
+    // Capability-level toolchain presets & opt-in registry host groups from
+    // operator config, approved project `[requests]`, and CLI.
+    let mut all_toolchains =
+        crate::toolchains::parse_toolchains(&operator_jail.toolchains, "jail.toolchains")?;
+    if let Some(req) = &approved_requests {
+        for preset in &req.toolchains {
+            if !all_toolchains.contains(preset) {
+                all_toolchains.push(*preset);
+            }
+        }
+    }
+    for preset in &args.toolchain {
+        if !all_toolchains.contains(preset) {
+            all_toolchains.push(*preset);
+        }
+    }
+    let mut all_registries =
+        crate::toolchains::parse_registries(&operator_jail.registries, "jail.registries")?;
+    if profile == ProfileName::Agent
+        && let Some(req) = &approved_requests
+    {
+        for group in &req.registries {
+            if !all_registries.contains(group) {
+                all_registries.push(*group);
+            }
+        }
+    }
+    for group in &args.registry {
+        if !all_registries.contains(group) {
+            all_registries.push(*group);
+        }
+    }
+    let resolved_toolchains = if profile.is_contained() && !all_toolchains.is_empty() {
+        let path_env = (ctx.env_lookup)("PATH");
+        let rustup_home =
+            (ctx.env_lookup)("RUSTUP_HOME").map(|b| PathBuf::from(OsString::from_vec(b)));
+        let cargo_home =
+            (ctx.env_lookup)("CARGO_HOME").map(|b| PathBuf::from(OsString::from_vec(b)));
+        crate::toolchains::resolve(
+            &all_toolchains,
+            &crate::toolchains::DiscoveryContext {
+                path_env: path_env.as_deref(),
+                home: ctx.home.as_deref(),
+                workspace: &workspace,
+                config_dir: &config_dir,
+                data_dir: &data_dir,
+                rustup_home,
+                cargo_home,
+            },
+        )
+    } else {
+        crate::toolchains::ResolvedToolchains::default()
+    };
+    let registry_hosts = crate::toolchains::expand_registry_hosts(&all_registries);
+    if !resolved_toolchains.read_only_roots.is_empty() || !registry_hosts.is_empty() {
+        layers.push(Layer {
+            origin: LayerOrigin::CommandLine,
+            base_dir: None,
+            delta: PolicyDelta {
+                read_only: resolved_toolchains
+                    .read_only_roots
+                    .iter()
+                    .map(|p| os_bytes(p))
+                    .collect(),
+                network_allow: registry_hosts,
+                ..PolicyDelta::default()
+            },
+        });
+    }
     // J12: the derived install roots, an operator layer the project file
     // still narrows.
     layers.extend(program.as_ref().map(from_path::program_layer));
     layers.extend(guest_program.as_ref().map(guest_program_layer));
-    // 5. The workspace-root `ukai.toml`, which may only narrow.
-    layers.extend(project_layer(&workspace)?);
+    // 5b. The workspace-root `ukai.toml`'s `[jail]` table, which may only narrow.
+    layers.extend(project_narrow_layer);
 
     let scratch = scratch_root(ctx, args)?;
     let translation_prefixes = translation_prefixes(operator.jail_host)?;
@@ -570,6 +715,9 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
     // the digest and requirements over the result.
     if let Some(launch) = &launch {
         resolved = launch_profile::apply(resolved, launch)?;
+    }
+    if !resolved_toolchains.is_empty() {
+        crate::toolchains::apply_environment(&mut resolved, &resolved_toolchains)?;
     }
     if !skipped.is_empty() {
         resolved.amend(skipped, |_| Ok(()))?;
@@ -1199,6 +1347,7 @@ fn command_line_layer(ctx: &Context, args: &PolicyArgs) -> Result<Option<Layer>,
         read_write: args.rw.iter().map(|path| os_bytes(path)).collect(),
         read_only: args.ro.iter().map(|path| os_bytes(path)).collect(),
         deny_read: args.deny_read.iter().map(|path| os_bytes(path)).collect(),
+        workspace_mode: args.effective_workspace_mode(),
         network_allow: args.allow_host.clone(),
         limits: config::ceilings_from_cli(&args.limit)?,
         observe: args.effective_observe(),
@@ -1208,6 +1357,7 @@ fn command_line_layer(ctx: &Context, args: &PolicyArgs) -> Result<Option<Layer>,
     let any = !delta.read_write.is_empty()
         || !delta.read_only.is_empty()
         || !delta.deny_read.is_empty()
+        || delta.workspace_mode.is_some()
         || !delta.network_allow.is_empty()
         || delta.limits != policy::Ceilings::default()
         || delta.observe.is_some()
@@ -1219,16 +1369,18 @@ fn command_line_layer(ctx: &Context, args: &PolicyArgs) -> Result<Option<Layer>,
     }))
 }
 
-/// The workspace-root `ukai.toml`'s layer, which may only narrow (§6.2
-/// step 5), when the file has a `[jail]` table.
+/// Reads the workspace-root `ukai.toml` once and returns its narrowing `[jail]`
+/// layer (§6.2 step 5) plus any `[requests]` section requiring operator approval.
 ///
 /// # Errors
 /// The read's and the parser's refusals, and [`ErrorCode::PolicyWidening`]
 /// for a key of the operator's launch layer (§6.3: "Add credentials ...
 /// Refuse"), refused with its exact key path, not as a typo.
-fn project_layer(workspace: &Path) -> Result<Option<Layer>, JailError> {
+fn project_file_parts(
+    workspace: &Path,
+) -> Result<(Option<Layer>, Option<config::RequestsSection>), JailError> {
     let Some(text) = read_project_file(&workspace.join("ukai.toml"))? else {
-        return Ok(None);
+        return Ok((None, None));
     };
     if let Some(key) = launch_layer_key_in_project(&text) {
         return Err(JailError::new(
@@ -1242,23 +1394,27 @@ fn project_layer(workspace: &Path) -> Result<Option<Layer>, JailError> {
         )
         .with_key_path(key));
     }
-    let Some(section) = config::parse_project_config(&text)?.jail else {
-        return Ok(None);
+    let parsed = config::parse_project_config(&text)?;
+    let layer = match parsed.jail {
+        Some(section) => {
+            config::check_schema("jail.schema", section.schema.as_deref())?;
+            let mut delta = config::delta_from_sections(
+                "jail.",
+                &section.filesystem,
+                &section.network,
+                &section.limits,
+                &section.observation,
+            )?;
+            delta.lifetime_boundary = section.lifetime_boundary;
+            Some(Layer {
+                origin: LayerOrigin::ProjectConfig("ukai.toml".to_owned()),
+                base_dir: Some(os_bytes(workspace)),
+                delta,
+            })
+        }
+        None => None,
     };
-    config::check_schema("jail.schema", section.schema.as_deref())?;
-    let mut delta = config::delta_from_sections(
-        "jail.",
-        &section.filesystem,
-        &section.network,
-        &section.limits,
-        &section.observation,
-    )?;
-    delta.lifetime_boundary = section.lifetime_boundary;
-    Ok(Some(Layer {
-        origin: LayerOrigin::ProjectConfig("ukai.toml".to_owned()),
-        base_dir: Some(os_bytes(workspace)),
-        delta,
-    }))
+    Ok((layer, parsed.requests))
 }
 
 /// The scratch root: `--scratch`, canonical, or the managed one.

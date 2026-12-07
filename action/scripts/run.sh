@@ -15,6 +15,13 @@ split_words words "${UKAI_ACTION_ALLOW_HOSTS:-}"
 for word in ${words[@]+"${words[@]}"}; do options+=("--allow-host=$word"); done
 split_words words "${UKAI_ACTION_LIMITS:-}"
 for word in ${words[@]+"${words[@]}"}; do options+=("--limit=$word"); done
+if [ "${UKAI_ACTION_ISOLATE:-false}" = true ]; then
+    options+=(--isolate)
+fi
+split_words words "${UKAI_ACTION_TOOLCHAINS:-}"
+for word in ${words[@]+"${words[@]}"}; do options+=("--toolchain=$word"); done
+split_words words "${UKAI_ACTION_REGISTRIES:-}"
+for word in ${words[@]+"${words[@]}"}; do options+=("--registry=$word"); done
 
 if [ "$(get_fact mode)" = launch ]; then
     # `args`: one argument per line; a final newline ends the last line

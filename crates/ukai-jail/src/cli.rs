@@ -53,6 +53,17 @@ pub enum Command {
     /// List, show or remove persistent agent state.
     #[command(subcommand)]
     State(StateCommand),
+    /// Show the copy-on-write diff produced by an isolated run.
+    Diff(DiffArgs),
+    /// Apply the working-tree diff from an isolated run to the host workspace.
+    Apply(ApplyArgs),
+    /// Discard the copy-on-write overlay of an isolated run.
+    Discard(DiscardArgs),
+    /// Detect project toolchains and draft a commented project config file.
+    Init(InitArgs),
+    /// Approve project requests or add host and path grants to operator config.
+    #[command(subcommand)]
+    Allow(AllowCommand),
     /// Inspect or stop the per-operator warm Linux guest (J18).
     #[command(subcommand)]
     #[cfg(target_os = "macos")]
@@ -73,6 +84,11 @@ pub const VERBS: &[&str] = &[
     "help",
     "credential",
     "state",
+    "diff",
+    "apply",
+    "discard",
+    "init",
+    "allow",
     #[cfg(target_os = "macos")]
     "vm",
 ];
@@ -125,6 +141,126 @@ pub struct StateNameArgs {
     /// a workspace that no longer exists.
     #[arg(long, value_name = "PATH")]
     pub workspace: Option<PathBuf>,
+}
+
+/// `ukai-jail diff [ATTEMPT_ID]`: inspect changes from an `--isolate` run.
+#[derive(Debug, Args)]
+pub struct DiffArgs {
+    /// Attempt id; defaults to the latest pending isolated attempt for the workspace.
+    #[arg(value_name = "ATTEMPT_ID")]
+    pub attempt_id: Option<String>,
+    /// Workspace to match when no attempt id is given; defaults to the repository root.
+    #[arg(long, value_name = "PATH")]
+    pub workspace: Option<PathBuf>,
+    /// Show the file stat summary and guard warnings instead of the full patch.
+    #[arg(long)]
+    pub stat: bool,
+    /// Print the overlay manifest JSON on stdout.
+    #[arg(long, conflicts_with = "stat")]
+    pub json: bool,
+}
+
+/// `ukai-jail apply [ATTEMPT_ID]`: merge changes from an `--isolate` run into the host workspace.
+#[derive(Debug, Args)]
+pub struct ApplyArgs {
+    /// Attempt id; defaults to the latest pending isolated attempt for the workspace.
+    #[arg(value_name = "ATTEMPT_ID")]
+    pub attempt_id: Option<String>,
+    /// Workspace to match when no attempt id is given; defaults to the repository root.
+    #[arg(long, value_name = "PATH")]
+    pub workspace: Option<PathBuf>,
+    /// Permit applying sensitive paths (`.github/workflows/**`, `.husky/**`,
+    /// `.vscode/**`, `.env*`, `Makefile`, `package.json`, `pyproject.toml`,
+    /// `Cargo.toml`). Protected paths (`.git/**`, `.ukai/**`) are never auto-applied.
+    #[arg(long = "allow-sensitive")]
+    pub allow_sensitive: bool,
+    /// Apply even if host files changed since the isolated run settled.
+    #[arg(long)]
+    pub force: bool,
+    /// Validate guards and drift without modifying any host files.
+    #[arg(long = "dry-run")]
+    pub dry_run: bool,
+}
+
+/// `ukai-jail discard [ATTEMPT_ID]`: delete an `--isolate` overlay without applying it.
+#[derive(Debug, Args)]
+pub struct DiscardArgs {
+    /// Attempt id; defaults to the latest pending isolated attempt for the workspace.
+    #[arg(value_name = "ATTEMPT_ID")]
+    pub attempt_id: Option<String>,
+    /// Workspace to match when no attempt id is given; defaults to the repository root.
+    #[arg(long, value_name = "PATH")]
+    pub workspace: Option<PathBuf>,
+}
+
+/// `ukai-jail init`: detect project toolchains and draft a commented `ukai.toml`.
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Workspace root where `ukai.toml` will be created; defaults to repository root.
+    #[arg(long, value_name = "PATH")]
+    pub workspace: Option<PathBuf>,
+    /// Overwrite an existing `ukai.toml`.
+    #[arg(long)]
+    pub force: bool,
+}
+
+/// `ukai-jail allow`: manage operator grants and digest-pinned project approvals.
+#[derive(Debug, Subcommand)]
+pub enum AllowCommand {
+    /// Allow a proxy host (`HOST[:PORT]`) in operator config (or `--repo` grants).
+    Host(AllowHostArgs),
+    /// Allow a read-only (or `--rw`) host path in operator config (or `--repo` grants).
+    Path(AllowPathArgs),
+    /// Approve (by exact SHA-256 digest) or revoke `<workspace>/ukai.toml` `[requests]`.
+    Project(AllowProjectArgs),
+}
+
+/// `ukai-jail allow host <HOST[:PORT]>`.
+#[derive(Debug, Args)]
+pub struct AllowHostArgs {
+    /// Hostname (TLS-only `:443`) or `HOST:PORT`.
+    #[arg(value_name = "HOST[:PORT]")]
+    pub host: String,
+    /// Scope the grant to this repository (`<config>/repos/<hash>.toml`, default).
+    #[arg(long, conflicts_with = "global")]
+    pub repo: bool,
+    /// Write the grant to global `<config>/config.toml` instead of the current repository.
+    #[arg(long, conflicts_with = "repo")]
+    pub global: bool,
+    /// Workspace to scope the repo grant to; defaults to repository root.
+    #[arg(long, value_name = "PATH", conflicts_with = "global")]
+    pub workspace: Option<PathBuf>,
+}
+
+/// `ukai-jail allow path <PATH>`.
+#[derive(Debug, Args)]
+pub struct AllowPathArgs {
+    /// Host path to grant.
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
+    /// Grant read-write instead of read-only.
+    #[arg(long)]
+    pub rw: bool,
+    /// Scope the grant to this repository (`<config>/repos/<hash>.toml`, default).
+    #[arg(long, conflicts_with = "global")]
+    pub repo: bool,
+    /// Write the grant to global `<config>/config.toml` instead of the current repository.
+    #[arg(long, conflicts_with = "repo")]
+    pub global: bool,
+    /// Workspace to scope the repo grant to; defaults to repository root.
+    #[arg(long, value_name = "PATH", conflicts_with = "global")]
+    pub workspace: Option<PathBuf>,
+}
+
+/// `ukai-jail allow project`.
+#[derive(Debug, Args)]
+pub struct AllowProjectArgs {
+    /// Workspace containing `ukai.toml`; defaults to repository root.
+    #[arg(long, value_name = "PATH")]
+    pub workspace: Option<PathBuf>,
+    /// Revoke the stored digest approval for this workspace.
+    #[arg(long)]
+    pub revoke: bool,
 }
 
 /// `ukai-jail credential` (J12, §3.5): operator verbs that write the files a
@@ -216,6 +352,20 @@ pub struct PolicyArgs {
     /// and workspace); the default is the launch profile's.
     #[arg(long, value_name = "attempt|persistent", value_enum)]
     pub state: Option<StateChoice>,
+    /// Run the workspace under a copy-on-write overlay so host files stay
+    /// untouched until reviewed and applied (`diff` / `apply` / `discard`).
+    #[arg(long, conflicts_with = "in_place")]
+    pub isolate: bool,
+    /// Mutate the workspace in place (overrides `workspace_mode = "isolated"`).
+    #[arg(long = "in-place", conflicts_with = "isolate")]
+    pub in_place: bool,
+    /// Enable a host language toolchain preset read-only with scratch caches
+    /// (never mounts user credentials such as ~/.npmrc or ~/.cargo/credentials*).
+    #[arg(long = "toolchain", value_name = "rust|python|node|go", value_enum)]
+    pub toolchain: Vec<crate::toolchains::ToolchainPreset>,
+    /// Allow TLS-only access to an opt-in package registry group (`agent` profile only).
+    #[arg(long = "registry", value_name = "crates|pypi|npm|go", value_enum)]
+    pub registry: Vec<crate::toolchains::RegistryGroup>,
 }
 
 /// `--state`, spelled as a launch profile spells it.
@@ -233,6 +383,18 @@ impl PolicyArgs {
             Some(ObserveMode::On)
         } else {
             self.observe.map(Into::into)
+        }
+    }
+
+    /// Effective workspace mutation mode override from `--isolate` or `--in-place`.
+    #[must_use]
+    pub fn effective_workspace_mode(&self) -> Option<crate::policy::WorkspaceMode> {
+        if self.isolate {
+            Some(crate::policy::WorkspaceMode::Isolated)
+        } else if self.in_place {
+            Some(crate::policy::WorkspaceMode::InPlace)
+        } else {
+            None
         }
     }
 }

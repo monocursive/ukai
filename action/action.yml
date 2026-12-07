@@ -57,6 +57,18 @@ inputs:
     description: Run although the workspace's git config holds the checkout's persisted token, which the agent can then read. The summary says so.
     required: false
     default: 'false'
+  isolate:
+    description: 'Run the workspace under copy-on-write overlayfs (`--isolate`), keeping the runner checkout untouched and exporting `overlay.patch` and `patch-sha256`.'
+    required: false
+    default: 'false'
+  toolchains:
+    description: 'Host language toolchain presets (`--toolchain`), space- or newline-separated: `rust`, `python`, `node`, `go`.'
+    required: false
+    default: ''
+  registries:
+    description: 'Opt-in TLS-only package registry host groups (`--registry`, agent profile only): `crates`, `pypi`, `npm`, `go`.'
+    required: false
+    default: ''
 outputs:
   exit-code:
     description: What ukai-jail exited with (the command's status, or 125 for a refusal before exec).
@@ -73,6 +85,12 @@ outputs:
   receipt:
     description: The path of the copied `jail.json`.
     value: ${{ steps.report.outputs.receipt }}
+  patch-path:
+    description: The path of the copied `overlay.patch` when `isolate` is true.
+    value: ${{ steps.report.outputs.patch-path }}
+  patch-sha256:
+    description: The `sha256:<hex>` digest of `overlay.patch` when `isolate` is true.
+    value: ${{ steps.report.outputs.patch-sha256 }}
 runs:
   using: composite
   steps:
@@ -92,6 +110,9 @@ runs:
         UKAI_ACTION_PR_COMMENT: ${{ inputs.pr-comment }}
         UKAI_ACTION_ARTIFACT_NAME: ${{ inputs.artifact-name }}
         UKAI_ACTION_ALLOW_CHECKOUT_TOKEN: ${{ inputs.allow-checkout-token }}
+        UKAI_ACTION_ISOLATE: ${{ inputs.isolate }}
+        UKAI_ACTION_TOOLCHAINS: ${{ inputs.toolchains }}
+        UKAI_ACTION_REGISTRIES: ${{ inputs.registries }}
       run: bash "$GITHUB_ACTION_PATH/scripts/check.sh"
     - id: setup
       shell: bash
@@ -124,6 +145,9 @@ runs:
         UKAI_ACTION_ALLOW_HOSTS: ${{ inputs.allow-hosts }}
         UKAI_ACTION_LIMITS: ${{ inputs.limits }}
         UKAI_ACTION_CREDENTIALS: ${{ inputs.credentials }}
+        UKAI_ACTION_ISOLATE: ${{ inputs.isolate }}
+        UKAI_ACTION_TOOLCHAINS: ${{ inputs.toolchains }}
+        UKAI_ACTION_REGISTRIES: ${{ inputs.registries }}
       run: bash "$GITHUB_ACTION_PATH/scripts/run.sh"
     - id: report
       if: always() && steps.check.outcome == 'success'

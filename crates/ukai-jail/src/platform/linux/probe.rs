@@ -47,6 +47,8 @@ pub enum Probe {
     PidNamespace,
     NetworkNamespace,
     MountReadonlyBind,
+    /// Unprivileged overlayfs copy-on-write workspace mount (`--isolate`).
+    UnprivilegedOverlayfs,
     SeccompFilterLoad,
     PtraceSeizeDescendant,
     ObserverClosedSet,
@@ -78,12 +80,13 @@ pub enum Probe {
 
 impl Probe {
     /// Every probe, in report order.
-    pub const ALL: [Probe; 23] = [
+    pub const ALL: [Probe; 24] = [
         Probe::BwrapPresent,
         Probe::UserNamespace,
         Probe::PidNamespace,
         Probe::NetworkNamespace,
         Probe::MountReadonlyBind,
+        Probe::UnprivilegedOverlayfs,
         Probe::SeccompFilterLoad,
         Probe::PtraceSeizeDescendant,
         Probe::ObserverClosedSet,
@@ -113,6 +116,7 @@ impl Probe {
             Probe::PidNamespace => "pid_namespace",
             Probe::NetworkNamespace => "network_namespace",
             Probe::MountReadonlyBind => "mount_readonly_bind",
+            Probe::UnprivilegedOverlayfs => "unprivileged_overlayfs",
             Probe::SeccompFilterLoad => "seccomp_filter_load",
             Probe::PtraceSeizeDescendant => "ptrace_seize_descendant",
             Probe::ObserverClosedSet => "observer_closed_set",
@@ -143,6 +147,7 @@ impl Probe {
             Probe::PidNamespace => "pid-namespace",
             Probe::NetworkNamespace => "network-namespace",
             Probe::MountReadonlyBind => "bubblewrap-binds",
+            Probe::UnprivilegedOverlayfs => "bwrap-overlayfs",
             Probe::SeccompFilterLoad => "seccomp-bpf",
             Probe::PtraceSeizeDescendant => "ptrace",
             Probe::ObserverClosedSet => "ptrace-seccomp",
@@ -178,6 +183,7 @@ impl Probe {
                 | Probe::PidNamespace
                 | Probe::NetworkNamespace
                 | Probe::MountReadonlyBind
+                | Probe::UnprivilegedOverlayfs
                 | Probe::SeccompFilterLoad
                 | Probe::NestedUserNamespace
                 | Probe::AgentProxyBridge
@@ -217,6 +223,7 @@ impl Probe {
             Probe::UserNamespace | Probe::PidNamespace => probe_namespace(self, jail_exe, bwrap),
             Probe::NetworkNamespace => probe_network_namespace(jail_exe, bwrap),
             Probe::MountReadonlyBind => probe_readonly_bind(jail_exe, bwrap),
+            Probe::UnprivilegedOverlayfs => probe_unprivileged_overlayfs(jail_exe, bwrap),
             Probe::SeccompFilterLoad => probe_seccomp(jail_exe, bwrap),
             Probe::PtraceSeizeDescendant => probe_ptrace_seize(),
             Probe::ObserverClosedSet => probe_observer(jail_exe),
@@ -496,8 +503,8 @@ fn run_status_checks(
 
 /// The probes that [execute bubblewrap](Probe::needs_backend), with the
 /// mechanism each names.
-pub const BACKEND_PROBES: [(&str, &str); 10] = {
-    let mut probes = [("", ""); 10];
+pub const BACKEND_PROBES: [(&str, &str); 11] = {
+    let mut probes = [("", ""); 11];
     let (mut i, mut n) = (0, 0);
     while i < Probe::ALL.len() {
         let probe = Probe::ALL[i];
@@ -619,8 +626,29 @@ impl OwnedTempDir {
     }
 }
 
+/// Restores owner rwx on unsearchable directories (e.g., overlayfs `work/work`
+/// created with mode `0o000`) so `remove_dir_all` can clean them up.
+fn make_tree_removable(root: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Ok(meta) = std::fs::symlink_metadata(root) else {
+        return;
+    };
+    if !meta.file_type().is_dir() {
+        return;
+    }
+    if meta.permissions().mode() & 0o700 != 0o700 {
+        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700));
+    }
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            make_tree_removable(&entry.path());
+        }
+    }
+}
+
 impl Drop for OwnedTempDir {
     fn drop(&mut self) {
+        make_tree_removable(&self.path);
         let _ = std::fs::remove_dir_all(&self.path);
     }
 }
@@ -902,6 +930,83 @@ fn readonly_bind_result(captured: &exec::Captured) -> ProbeResult {
             MECHANISM,
             format!("sandbox reported nothing: {}", captured.stderr.trim()),
         ),
+    }
+}
+
+fn probe_unprivileged_overlayfs(jail_exe: &Path, bwrap: &Path) -> ProbeResult {
+    const NAME: &str = Probe::UnprivilegedOverlayfs.name();
+    const MECHANISM: &str = Probe::UnprivilegedOverlayfs.mechanism();
+    use std::os::unix::fs::DirBuilderExt as _;
+    let root = match OwnedTempDir::new("probe-overlay") {
+        Ok(dir) => dir,
+        Err(e) => return ProbeResult::error(NAME, MECHANISM, e.to_string()),
+    };
+    let lower = root.path.join("lower");
+    let upper = root.path.join("upper");
+    let work = root.path.join("work");
+    let scratch = root.path.join("scratch");
+    for dir in [&lower, &upper, &work, &scratch] {
+        if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(dir) {
+            return ProbeResult::error(NAME, MECHANISM, e.to_string());
+        }
+    }
+    let probe_file = lower.join("probe.txt");
+    let mut plan = BwrapPlan::tool(&lower, &scratch, jail_exe);
+    plan.bwrap = bwrap.to_owned();
+    plan.workspace_access = bwrap::WorkspaceAccess::Isolated {
+        upper: upper.clone(),
+        work,
+    };
+    plan.inner = vec![
+        OsString::from(bwrap::JAIL_INSIDE_PATH),
+        OsString::from(INSIDE_SUBCOMMAND),
+        OsString::from(format!("ov=write:{}", probe_file.display())),
+    ];
+    let rendered = match plan.render() {
+        Ok(r) => r,
+        Err(e) => return ProbeResult::error(NAME, MECHANISM, e.to_string()),
+    };
+    let mut command = Command::new(&rendered.argv[0]);
+    command.args(&rendered.argv[1..]);
+    let captured = match exec::run_captured(&mut command, Deadline::after(PROBE_DEADLINE)) {
+        Ok(c) => c,
+        Err(e) => return ProbeResult::error(NAME, MECHANISM, e.to_string()),
+    };
+    if captured.timed_out {
+        return ProbeResult::error(NAME, MECHANISM, "probe exceeded its 5 second deadline");
+    }
+    if captured.field("ov") != Some("ok") {
+        return ProbeResult::new(
+            NAME,
+            ProbeStatus::Unavailable,
+            MECHANISM,
+            "overlayfs_unavailable",
+            format!(
+                "bwrap --overlay failed (status {:?}, ov={:?}, stderr={})",
+                captured.code(),
+                captured.field("ov"),
+                captured.stderr.trim()
+            ),
+        );
+    }
+    let lower_untouched = !probe_file.exists();
+    let upper_written = upper.join("probe.txt").exists();
+    if lower_untouched && upper_written {
+        ProbeResult::new(
+            NAME,
+            ProbeStatus::Available,
+            MECHANISM,
+            "ok",
+            "overlayfs copy-on-write write landed in upperdir without modifying lowerdir",
+        )
+    } else {
+        ProbeResult::new(
+            NAME,
+            ProbeStatus::Unavailable,
+            MECHANISM,
+            "overlayfs_not_isolated",
+            format!("lower_untouched={lower_untouched}, upper_written={upper_written}"),
+        )
     }
 }
 

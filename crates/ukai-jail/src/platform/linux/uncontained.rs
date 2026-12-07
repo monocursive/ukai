@@ -121,6 +121,7 @@ fn never_applied(requirement: Requirement) -> bool {
     matches!(
         requirement,
         Requirement::FilesystemContainment
+            | Requirement::WorkspaceIsolation
             | Requirement::SyscallFilter
             | Requirement::NetworkNone
             | Requirement::NetworkProxy
@@ -193,6 +194,8 @@ fn unapplied_restriction(snapshot: &PolicySnapshot) -> Option<&'static str> {
         Some("filesystem.read_only")
     } else if snapshot.filesystem.protected_coverage != ProtectedCoverage::None {
         Some("filesystem.protected_coverage")
+    } else if snapshot.filesystem.workspace_mode != crate::policy::WorkspaceMode::InPlace {
+        Some("filesystem.workspace_mode")
     } else if snapshot.network.mode != crate::network::NetworkMode::Host {
         Some("network.mode")
     } else if snapshot.lifetime_boundary.is_some() {

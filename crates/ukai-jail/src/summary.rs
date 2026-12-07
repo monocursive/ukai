@@ -159,20 +159,39 @@ pub struct Summary {
     /// printed after the lines and before the receipt line. It is not one
     /// of the `ukai.jail.summary/1` lines.
     pub transport: Option<String>,
+    /// Isolated overlay manifest loaded from `<attempt>/overlay.json` by
+    /// [`summarize_attempt`], if this attempt ran with `--isolate`.
+    pub overlay: Option<crate::overlay::OverlayManifest>,
+    /// Actionable terminal-only `next:` hints computed by [`summarize_attempt`]
+    /// (for isolated `diff`/`apply`/`discard` and proxy-denied hosts).
+    pub next_hints: Vec<String>,
 }
 
 impl Summary {
-    /// The terminal form: one `ukai-jail: ` line per summary line, then the
-    /// receipt line, which stays last.
+    /// The terminal form: one `ukai-jail: ` line per summary line, then any
+    /// transport/next lines, then the receipt line, which stays last.
     #[must_use]
     pub fn terminal(&self, receipt_path: &Path) -> Vec<String> {
         let mut lines: Vec<String> = self
             .lines
             .iter()
-            .map(|line| format!("{PREFIX}{}", line.text))
+            .map(|line| {
+                if line.line == "workspace"
+                    && let Some(overlay) = &self.overlay
+                {
+                    format!("{PREFIX}{}", format_overlay_workspace_line(overlay))
+                } else {
+                    format!("{PREFIX}{}", line.text)
+                }
+            })
             .collect();
         if let Some(transport) = &self.transport {
             lines.push(format!("{PREFIX}{transport}"));
+        }
+        if !self.next_hints.is_empty()
+            && (self.overlay.is_some() || lines.len() + 2 <= MAX_TERMINAL_LINES)
+        {
+            lines.push(format!("{PREFIX}next: {}", self.next_hints.join(" · ")));
         }
         lines.push(format!(
             "{PREFIX}receipt {}",
@@ -1025,6 +1044,8 @@ pub fn summary(receipt: &Value, journal: Journal<'_>) -> Summary {
         journal: state,
         lines,
         transport: None,
+        overlay: None,
+        next_hints: Vec::new(),
     }
 }
 
@@ -2119,12 +2140,101 @@ pub fn summarize_attempt(attempt: &Path) -> Result<Summary, String> {
     if let Some(summary) = vm_attempt(attempt, &receipt)? {
         return Ok(summary);
     }
-    Ok(match read_bounded(attempt, "trace.ndjson", SCAN_CAP) {
+    let mut out = match read_bounded(attempt, "trace.ndjson", SCAN_CAP) {
         Bounded::Bytes(bytes) => summary(&receipt, Journal::Bytes(&bytes)),
         Bounded::TooLarge(size) => summary(&receipt, Journal::NotScanned(size)),
         Bounded::Absent => summary(&receipt, Journal::Absent),
         Bounded::Unreadable(_) => summary(&receipt, Journal::Unreadable),
+    };
+    out.overlay = crate::overlay::load_manifest(attempt);
+    out.next_hints = compute_overlay_hints(&out);
+    Ok(out)
+}
+
+/// Returns the first non-credential proxy-denied host for actionable CLI hints.
+#[must_use]
+pub fn first_denied_host(summary: &Summary) -> Option<String> {
+    let network = summary.lines.iter().find(|line| line.line == "network")?;
+    let denied = network.facts.get("denied").and_then(Value::as_array)?;
+    denied.iter().find_map(|entry| {
+        let reason = entry.get("reason").and_then(Value::as_str).unwrap_or("");
+        if reason.starts_with("credential_") {
+            return None;
+        }
+        let dest = entry.get("destination").and_then(Value::as_str)?;
+        let host = dest.strip_suffix(":443").unwrap_or(dest);
+        (!host.is_empty()).then(|| shown(host))
     })
+}
+
+fn format_overlay_workspace_line(overlay: &crate::overlay::OverlayManifest) -> String {
+    use crate::overlay::OverlayStatus;
+    let state = match overlay.status {
+        OverlayStatus::Pending => "host untouched",
+        OverlayStatus::Empty => "host untouched",
+        OverlayStatus::Applied => "applied",
+        OverlayStatus::Discarded => "discarded",
+    };
+    if overlay.status == OverlayStatus::Empty {
+        return format!("workspace: isolated ({state}) · no changes");
+    }
+    let short_digest = overlay
+        .patch_sha256
+        .strip_prefix("sha256:")
+        .map_or(overlay.patch_sha256.as_str(), |hex| {
+            &hex[..hex.len().min(12)]
+        });
+    let mut parts = vec![
+        format!("isolated ({state})"),
+        format!(
+            "+{} ~{} -{}",
+            overlay.added, overlay.modified, overlay.deleted
+        ),
+        format!("patch sha256:{short_digest}"),
+    ];
+    if !overlay.blocked_paths.is_empty() {
+        parts.push(format!(
+            "blocked (never auto-applied): {}",
+            capped(
+                overlay.blocked_paths.iter().map(|p| shown(p)).collect(),
+                ", "
+            )
+        ));
+    }
+    if !overlay.sensitive_paths.is_empty() {
+        parts.push(format!(
+            "sensitive: {}",
+            capped(
+                overlay.sensitive_paths.iter().map(|p| shown(p)).collect(),
+                ", "
+            )
+        ));
+    }
+    format!("workspace: {}", parts.join(" · "))
+}
+
+fn compute_overlay_hints(summary: &Summary) -> Vec<String> {
+    let mut hints = Vec::new();
+    let Some(overlay) = &summary.overlay else {
+        return hints;
+    };
+    if overlay.status == crate::overlay::OverlayStatus::Pending {
+        let id = shown(&overlay.attempt_id);
+        hints.push(format!("ukai-jail diff {id}"));
+        let apply_has_non_blocked = overlay.changes.iter().any(|c| !c.blocked);
+        if apply_has_non_blocked {
+            if overlay.sensitive_paths.is_empty() {
+                hints.push(format!("ukai-jail apply {id}"));
+            } else {
+                hints.push(format!("ukai-jail apply --allow-sensitive {id}"));
+            }
+        }
+        hints.push(format!("ukai-jail discard {id}"));
+    }
+    if let Some(host) = first_denied_host(summary) {
+        hints.push(format!("ukai-jail allow host {host}"));
+    }
+    hints
 }
 
 // ---------------------------------------------------------------------------

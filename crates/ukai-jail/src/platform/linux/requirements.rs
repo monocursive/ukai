@@ -43,6 +43,11 @@ fn inputs_for(
             "bubblewrap-binds",
             CapabilityScope::Tree,
         ),
+        Requirement::WorkspaceIsolation => (
+            &["bwrap_present", "user_namespace", "unprivileged_overlayfs"],
+            "bwrap-overlayfs",
+            CapabilityScope::Tree,
+        ),
         Requirement::SyscallFilter => (
             &["seccomp_filter_load"],
             "seccomp-bpf",

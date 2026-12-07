@@ -540,6 +540,8 @@ pub enum MountKind {
     RoBind,
     /// A host path bound writable.
     Bind,
+    /// A copy-on-write overlayfs over the read-only host workspace.
+    Overlay,
     /// A recreated merged-`/usr` symlink; the source is its target.
     Symlink,
     /// The sandbox's own `/proc`.
@@ -585,6 +587,7 @@ impl MountKind {
         match self {
             Self::RoBind => "ro-bind",
             Self::Bind => "bind",
+            Self::Overlay => "overlay",
             Self::Symlink => "symlink",
             Self::Proc => "proc",
             Self::Dev => "dev",
@@ -606,6 +609,7 @@ impl MountKind {
             Self::RoBind | Self::Bind | Self::Placeholder => MountPreparation::PinSource,
             Self::FileMask => MountPreparation::EmptyData,
             Self::Symlink
+            | Self::Overlay
             | Self::Proc
             | Self::Dev
             | Self::DevBind
@@ -639,6 +643,8 @@ pub struct MountRow {
     /// made from: a staged object's, a pinned source's, or a file mask's
     /// empty data. `None` binds `source` by path, or has nothing to bind.
     pub fd: Option<RawFd>,
+    /// Overlay `(upper, work)` directories for [`MountKind::Overlay`].
+    pub overlay: Option<(OsString, OsString)>,
 }
 
 impl MountRow {
@@ -648,6 +654,15 @@ impl MountRow {
             source: source.map(OsStr::to_owned),
             destination: destination.to_owned(),
             fd: None,
+            overlay: None,
+        }
+    }
+
+    /// Attaches overlay upper and work directories to an overlay row.
+    fn with_overlay(self, upper: &OsStr, work: &OsStr) -> Self {
+        Self {
+            overlay: Some((upper.to_owned(), work.to_owned())),
+            ..self
         }
     }
 
@@ -658,8 +673,13 @@ impl MountRow {
 
     /// Whether `other` is the same mount, whatever descriptors either has.
     fn same_mount(&self, other: &Self) -> bool {
-        (self.kind, &self.source, &self.destination)
-            == (other.kind, &other.source, &other.destination)
+        (self.kind, &self.source, &self.destination, &self.overlay)
+            == (
+                other.kind,
+                &other.source,
+                &other.destination,
+                &other.overlay,
+            )
     }
 
     /// The bubblewrap options this row renders to.
@@ -691,6 +711,20 @@ impl MountRow {
                 out.extend(bind("--ro-bind", "--ro-bind-fd")?);
             }
             MountKind::Bind => out.extend(bind("--bind", "--bind-fd")?),
+            MountKind::Overlay => {
+                let (upper, work) = self
+                    .overlay
+                    .clone()
+                    .ok_or(PlanError::IncompleteRow(self.kind.as_str()))?;
+                out.extend([
+                    "--overlay-src".into(),
+                    source()?,
+                    "--overlay".into(),
+                    upper,
+                    work,
+                    destination,
+                ]);
+            }
             MountKind::Symlink => out.extend(["--symlink".into(), source()?, destination]),
             MountKind::Proc => out.extend(["--proc".into(), destination]),
             MountKind::Dev => out.extend(["--dev".into(), destination]),
@@ -753,7 +787,7 @@ impl From<&str> for Mask {
 }
 
 /// How the workspace appears inside the sandbox.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkspaceAccess {
     /// An empty working directory, sealed read-only: no undeclared input is
     /// exposed.
@@ -762,6 +796,13 @@ pub enum WorkspaceAccess {
     ReadOnly,
     /// Bound writable.
     Writable,
+    /// Copy-on-write overlayfs over the read-only host workspace (`--isolate`).
+    Isolated {
+        /// Private writable upper directory for child modifications.
+        upper: PathBuf,
+        /// Private overlayfs work directory on the same filesystem as `upper`.
+        work: PathBuf,
+    },
 }
 
 /// A directory the supervisor staged, bound by the descriptor it holds and
@@ -1179,12 +1220,16 @@ impl BwrapPlan {
             OsStr::new(SCRATCH_INSIDE_PATH),
         ));
         let workspace = self.workspace.as_os_str();
-        rows.push(match self.workspace_access {
+        rows.push(match &self.workspace_access {
             WorkspaceAccess::Writable => MountRow::new(MountKind::Bind, Some(workspace), workspace),
             WorkspaceAccess::ReadOnly => {
                 MountRow::new(MountKind::RoBind, Some(workspace), workspace)
             }
             WorkspaceAccess::Hidden => MountRow::new(MountKind::Cwd, None, workspace),
+            WorkspaceAccess::Isolated { upper, work } => {
+                MountRow::new(MountKind::Overlay, Some(workspace), workspace)
+                    .with_overlay(upper.as_os_str(), work.as_os_str())
+            }
         });
         rows.sort_by_key(|row| Path::new(&row.destination).components().count());
         rows
@@ -1377,6 +1422,14 @@ impl BwrapPlan {
                 return Err(PlanError::NotAbsolute(what, path.clone()));
             }
             cstring_from_os(path.as_os_str()).map_err(|e| PlanError::Path(what, e))?;
+        }
+        if let WorkspaceAccess::Isolated { upper, work } = &self.workspace_access {
+            for (what, path) in [("overlay upper", upper), ("overlay work", work)] {
+                if !path.is_absolute() {
+                    return Err(PlanError::NotAbsolute(what, path.clone()));
+                }
+                cstring_from_os(path.as_os_str()).map_err(|e| PlanError::Path(what, e))?;
+            }
         }
         if self.credential_binds.iter().any(|view| view.fd.is_none()) {
             return Err(PlanError::StagedFdMissing("credential"));

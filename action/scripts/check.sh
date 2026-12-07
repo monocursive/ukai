@@ -36,12 +36,20 @@ split_words words "${fail_on//,/ }"
 for word in ${words[@]+"${words[@]}"}; do
     case "$word" in unsettled|survivors|gaps) ;; *) fail "fail-on: \`$word\` is not unsettled, survivors or gaps" ;; esac
 done
-for name in PR_COMMENT ALLOW_CHECKOUT_TOKEN; do
+for name in PR_COMMENT ALLOW_CHECKOUT_TOKEN ISOLATE; do
     value_name=UKAI_ACTION_$name
     case "${!value_name:-false}" in
         true|false) ;;
         *) fail "$(printf '%s' "$name" | tr 'A-Z_' 'a-z-'): expected true or false" ;;
     esac
+done
+split_words words "${UKAI_ACTION_TOOLCHAINS:-}"
+for word in ${words[@]+"${words[@]}"}; do
+    case "$word" in rust|python|node|go) ;; *) fail "toolchains: \`$word\` is not rust, python, node or go" ;; esac
+done
+split_words words "${UKAI_ACTION_REGISTRIES:-}"
+for word in ${words[@]+"${words[@]}"}; do
+    case "$word" in crates|pypi|npm|go) ;; *) fail "registries: \`$word\` is not crates, pypi, npm or go" ;; esac
 done
 artifact_name=${UKAI_ACTION_ARTIFACT_NAME:-}
 [ -n "$artifact_name" ] || fail "artifact-name must not be empty"

@@ -47,7 +47,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^(tree_termination|closed_set_observation|filesystem_containment|syscall_filter|network_none|network_proxy|execution_boundary|credential_staging|owner_loss_termination|limit:(wall|pids|mem|cpu)|protected_coverage:(root_only|existing_and_root|all_descendants))$"
+        "pattern": "^(tree_termination|closed_set_observation|filesystem_containment|workspace_isolation|syscall_filter|network_none|network_proxy|execution_boundary|credential_staging|owner_loss_termination|limit:(wall|pids|mem|cpu)|protected_coverage:(root_only|existing_and_root|all_descendants))$"
       }
     },
     "capabilities": {
@@ -223,7 +223,7 @@
             "items": {
               "properties": {
                 "name": {
-                  "pattern": "^(tree_termination|closed_set_observation|filesystem_containment|syscall_filter|network_none|network_proxy|execution_boundary|credential_staging|owner_loss_termination|limit:(wall|pids|mem|cpu)|protected_coverage:(root_only|existing_and_root|all_descendants)|es_descendants|es_notify|seatbelt_profile|loopback_bind|bootsessionuuid|maxprocperuid)$"
+                  "pattern": "^(tree_termination|closed_set_observation|filesystem_containment|workspace_isolation|syscall_filter|network_none|network_proxy|execution_boundary|credential_staging|owner_loss_termination|limit:(wall|pids|mem|cpu)|protected_coverage:(root_only|existing_and_root|all_descendants)|es_descendants|es_notify|seatbelt_profile|loopback_bind|bootsessionuuid|maxprocperuid)$"
                 },
                 "status": {
                   "enum": [

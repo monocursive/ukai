@@ -11,7 +11,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::network::NetworkMode;
-use crate::policy::{LimitKey, PolicySnapshot, ProfileName, ProtectedCoverage};
+use crate::policy::{LimitKey, PolicySnapshot, ProfileName, ProtectedCoverage, WorkspaceMode};
 use crate::records::ObserveMode;
 
 /// The measured state of one capability (§3.1).
@@ -126,6 +126,9 @@ pub enum Requirement {
     ClosedSetObservation,
     /// `filesystem_containment`: the filesystem boundary.
     FilesystemContainment,
+    /// `workspace_isolation`: copy-on-write workspace overlay keeping the host
+    /// checkout untouched until explicitly applied.
+    WorkspaceIsolation,
     /// `syscall_filter`: the syscall filter.
     SyscallFilter,
     /// `network_none`: a fully absent network.
@@ -162,6 +165,7 @@ impl fmt::Display for Requirement {
             Requirement::TreeTermination => f.write_str("tree_termination"),
             Requirement::ClosedSetObservation => f.write_str("closed_set_observation"),
             Requirement::FilesystemContainment => f.write_str("filesystem_containment"),
+            Requirement::WorkspaceIsolation => f.write_str("workspace_isolation"),
             Requirement::SyscallFilter => f.write_str("syscall_filter"),
             Requirement::NetworkNone => f.write_str("network_none"),
             Requirement::NetworkProxy => f.write_str("network_proxy"),
@@ -226,6 +230,9 @@ pub fn requirements(snapshot: &PolicySnapshot) -> Vec<Requirement> {
         out.push(Requirement::ProtectedCoverage(
             snapshot.filesystem.protected_coverage,
         ));
+    }
+    if snapshot.filesystem.workspace_mode == WorkspaceMode::Isolated {
+        out.push(Requirement::WorkspaceIsolation);
     }
     // §4.9 of the north star: `none` still needs an execution boundary the
     // supervisor can kill (a cgroup on Linux), including with observation
@@ -365,6 +372,7 @@ mod tests {
             (Requirement::TreeTermination, "tree_termination"),
             (Requirement::ClosedSetObservation, "closed_set_observation"),
             (Requirement::FilesystemContainment, "filesystem_containment"),
+            (Requirement::WorkspaceIsolation, "workspace_isolation"),
             (Requirement::SyscallFilter, "syscall_filter"),
             (Requirement::NetworkNone, "network_none"),
             (Requirement::NetworkProxy, "network_proxy"),

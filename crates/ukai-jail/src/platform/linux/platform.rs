@@ -492,9 +492,11 @@ pub(super) mod tests {
         let mut snapshot = crate::policy::resolve(&inputs)
             .expect("the built-in baseline resolves")
             .snapshot;
-        if observe_off {
-            snapshot.observation.mode = crate::records::ObserveMode::Off;
-        }
+        snapshot.observation.mode = if observe_off {
+            crate::records::ObserveMode::Off
+        } else {
+            crate::records::ObserveMode::On
+        };
         let requirements = crate::capability::requirements(&snapshot);
         super::PlanRequest {
             snapshot,

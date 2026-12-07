@@ -603,6 +603,11 @@ impl<'a> Attempt<'a> {
         }
         // The proxy stopped with the boundary's teardown.
         let _ = remove_proxy_directory(&self.attempt_dir, &mut self.record);
+        if self.plan.resolved.snapshot.filesystem.workspace_mode
+            == crate::policy::WorkspaceMode::Isolated
+        {
+            crate::overlay::cleanup_overlay_dir(self.attempt_dir.root());
+        }
         let receipt = self.persist_terminal(state::Site::RefusedReceipt, Phase::Refused);
         // Everything that reaches here refused before the target executed,
         // so a persistence failure exits 125 like the refusal itself.
@@ -1180,6 +1185,18 @@ impl<'a> Attempt<'a> {
             Phase::Prepared
         };
         self.clean_up(settled, phase, &mut run.outcome_error);
+        if settled
+            && self.plan.resolved.snapshot.filesystem.workspace_mode
+                == crate::policy::WorkspaceMode::Isolated
+            && let Err(error) = crate::overlay::finalize_attempt(
+                self.attempt_dir.root(),
+                &self.record.attempt_id,
+                &self.plan.workspace,
+            )
+        {
+            self.record.errors.push(error.to_object());
+            run.outcome_error.get_or_insert(error);
+        }
         let tree_error = (!settled).then(|| {
             let error = tree_unknown(&self.record);
             self.record.errors.push(error.to_object());

@@ -13,6 +13,7 @@ messages; it never prints a credential (none reaches it).
   find-comment FILE MARKER  print the id of the first comment by
                             github-actions[bot] whose body holds the complete <!-- MARKER -->
   comment-body MARKDOWN     print {"body": ...} for the GitHub API
+  overlay FILE              print isolated overlay stats and guard warnings
 """
 
 import json
@@ -119,9 +120,36 @@ def comment_body(path):
     return 0
 
 
+def sanitize_line(text):
+    return "".join(
+        "'" if ch == "`" else (ch if 32 <= ord(ch) < 127 or ord(ch) >= 160 else "?")
+        for ch in str(text)
+    )
+
+
+def overlay(path):
+    try:
+        manifest = load(path)
+    except (OSError, ValueError):
+        return 1
+    if manifest.get("schema") != "ukai.jail.overlay/1":
+        return 1
+    print(f"status={sanitize_line(manifest.get('status', 'unknown'))}")
+    print(f"patch_sha256={sanitize_line(manifest.get('patch_sha256', ''))}")
+    print(f"added={int(manifest.get('added', 0))}")
+    print(f"modified={int(manifest.get('modified', 0))}")
+    print(f"deleted={int(manifest.get('deleted', 0))}")
+    blocked = [sanitize_line(p) for p in manifest.get("blocked_paths", [])]
+    sensitive = [sanitize_line(p) for p in manifest.get("sensitive_paths", [])]
+    print(f"blocked={', '.join(blocked)}")
+    print(f"sensitive={', '.join(sensitive)}")
+    return 0
+
+
 def main(argv):
     commands = {"doctor": (doctor, 1), "summary": (summary, 2), "event": (event, 1),
-                "find-comment": (find_comment, 2), "comment-body": (comment_body, 1)}
+                "find-comment": (find_comment, 2), "comment-body": (comment_body, 1),
+                "overlay": (overlay, 1)}
     if len(argv) < 2 or argv[1] not in commands or len(argv) - 2 != commands[argv[1]][1]:
         print(__doc__, file=sys.stderr)
         return 2

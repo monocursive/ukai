@@ -1012,8 +1012,18 @@ pub(super) fn prepare_mounts(
         .chain(plan.extra_dev_binds.iter())
         .cloned()
         .collect();
-    if plan.workspace_access == bwrap::WorkspaceAccess::Writable {
-        roots.push((plan.workspace.clone(), plan.workspace.clone()));
+    match &plan.workspace_access {
+        bwrap::WorkspaceAccess::Writable => {
+            roots.push((plan.workspace.clone(), plan.workspace.clone()));
+        }
+        bwrap::WorkspaceAccess::Isolated { .. } => {
+            // Host lowerdir is read-only under overlayfs: never mutate it with
+            // placeholders or walk its tree, but still pin its identity so
+            // verify_before_spawn refuses a pre-spawn lowerdir swap.
+            let pin = jfs::PinnedPath::open(&plan.workspace).map_err(failure)?;
+            pins.insert(plan.workspace.clone(), pin);
+        }
+        bwrap::WorkspaceAccess::ReadOnly | bwrap::WorkspaceAccess::Hidden => {}
     }
     roots.push((
         plan.scratch.clone(),

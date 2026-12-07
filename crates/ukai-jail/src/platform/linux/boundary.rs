@@ -1006,6 +1006,23 @@ impl Planned {
                     .map(|handoff| handoff.host_path.as_path()),
             },
         )?;
+        if snapshot.filesystem.workspace_mode == crate::policy::WorkspaceMode::Isolated {
+            if bplan.workspace_access != bwrap::WorkspaceAccess::Writable {
+                return Err(error(
+                    ErrorCode::InvalidConfig,
+                    ErrorStage::Preparing,
+                    Remediation::Configuration,
+                    "`--isolate` requires a writable workspace".to_owned(),
+                ));
+            }
+            let overlay_root = plan.attempt_dir.join("overlay");
+            let upper = overlay_root.join("upper");
+            let work = overlay_root.join("work");
+            crate::state::create_private_dir(&overlay_root)?;
+            crate::state::create_private_dir(&upper)?;
+            crate::state::create_private_dir(&work)?;
+            bplan.workspace_access = bwrap::WorkspaceAccess::Isolated { upper, work };
+        }
         let (agent, vault_ca) = agent_and_vault(&mut bplan, snapshot, plan, sinks, &launcher)?;
         let staged = bind_staged(&mut bplan, snapshot, plan)?;
         bind_grants(&mut bplan, snapshot, &plan.workspace, scratch)?;
@@ -1391,12 +1408,14 @@ fn bind_grants(
                     .push((host, PathBuf::from(destination)));
                 continue;
             }
-            if (bplan.workspace_access == bwrap::WorkspaceAccess::Writable
-                && host.starts_with(workspace))
-                || host.starts_with(scratch)
-            {
-                // Inside a base writable bind already; layering an extra
-                // bind of the same content would add nothing.
+            let workspace_writable = matches!(
+                bplan.workspace_access,
+                bwrap::WorkspaceAccess::Writable | bwrap::WorkspaceAccess::Isolated { .. }
+            );
+            if (workspace_writable && host.starts_with(workspace)) || host.starts_with(scratch) {
+                // Inside a base writable (or isolated CoW) workspace already;
+                // layering an extra host `--bind` would either add nothing or
+                // punch through an isolated overlay.
                 continue;
             }
             let destination = resolve_path_ref(reference, workspace)?;
@@ -2315,7 +2334,13 @@ fn read_applied(
     let mounts = recordable_mounts(mounts)?;
     Ok(Applied {
         filesystem: Some(AppliedFilesystem {
-            mechanism: "bubblewrap-binds".to_owned(),
+            mechanism: if inputs.snapshot.filesystem.workspace_mode
+                == crate::policy::WorkspaceMode::Isolated
+            {
+                "bubblewrap-binds+overlayfs".to_owned()
+            } else {
+                "bubblewrap-binds".to_owned()
+            },
             protected_coverage: if inputs.snapshot.filesystem.protected_coverage
                 == ProtectedCoverage::None
             {
