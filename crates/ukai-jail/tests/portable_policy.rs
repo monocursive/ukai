@@ -881,6 +881,17 @@ fn p02_weakening_coverage_evidence_or_observation_refuses() {
     expect_widening(
         workspace.resolve_project(
             ProfileName::Tool,
+            |baseline| baseline.protected_coverage = ProtectedCoverage::ExistingAndRoot,
+            PolicyDelta {
+                protected_coverage: Some(ProtectedCoverage::RootOnly),
+                ..PolicyDelta::default()
+            },
+        ),
+        "jail.filesystem.protected_coverage",
+    );
+    expect_widening(
+        workspace.resolve_project(
+            ProfileName::Tool,
             |_| {},
             PolicyDelta {
                 evidence: Some(EvidenceMode::BestEffort),
@@ -892,7 +903,7 @@ fn p02_weakening_coverage_evidence_or_observation_refuses() {
     expect_widening(
         workspace.resolve_project(
             ProfileName::Tool,
-            |_| {},
+            |baseline| baseline.observation.mode = ObserveMode::On,
             PolicyDelta {
                 observe: Some(ObserveMode::Off),
                 ..PolicyDelta::default()
@@ -1617,20 +1628,6 @@ fn p01_a_semantic_change_in_a_canonical_toml_input_changes_only_the_policy_diges
             .join("../../docs/specs/jail-v1/fixtures/canonical-input.toml"),
     )
     .expect("the canonical input");
-    // jail-macos.md §4.10: before J17 the macOS baseline is `observe = off`,
-    // so the fixture's `observe on` layer refuses there; the digest battery
-    // is about canonical input, not observation, and the flip (§5, J17)
-    // returned the baseline to `observe = on` — the fixture resolves
-    // verbatim while [`ukai_jail::profiles::J17_OBSERVE`] holds, and keeps
-    // the baseline's own mode while it does not.
-    let canonical = if cfg!(target_os = "macos") && !ukai_jail::profiles::J17_OBSERVE {
-        canonical.replace(
-            "[observation]\nmode = \"on\"",
-            "[observation]\nmode = \"off\"",
-        )
-    } else {
-        canonical
-    };
     let profile = files.workspace.join("canonical.toml");
     let launch = |value: &str| {
         files.launch(
@@ -1679,7 +1676,13 @@ fn p01_a_semantic_change_in_a_canonical_toml_input_changes_only_the_policy_diges
 /// The operator's own file always wins when it exists.
 #[test]
 fn i02_launch_reads_only_the_operators_configuration() {
+    use std::os::unix::fs::PermissionsExt as _;
     let files = Files::new();
+    let credentials_dir = files.config.join("credentials");
+    std::fs::create_dir_all(&credentials_dir).expect("credentials dir");
+    std::fs::set_permissions(&credentials_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("private");
+    files.write(&credentials_dir.join("anthropic"), "fixture-token\n");
     let bundled = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles/launch/opencode.toml"),
     )

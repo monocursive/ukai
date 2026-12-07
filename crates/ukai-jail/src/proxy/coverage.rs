@@ -1,3 +1,4 @@
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 //! The proxy's trace sink and its `proxy.net` accounting (§11.4).
 //!
 //! Shared by every platform's outside proxy: each proxy result becomes a

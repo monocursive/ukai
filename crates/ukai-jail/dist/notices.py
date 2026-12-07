@@ -18,7 +18,13 @@ ROOT = Path(__file__).resolve().parents[3]
 BASE = 'crates/ukai-jail/dist/'
 BUNDLE = BASE + 'THIRD_PARTY_NOTICES.txt'
 INVENTORY = BASE + 'third-party-notices.json'
-TARGETS = ('aarch64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-unknown-linux-gnu')
+TARGETS = (
+    'aarch64-apple-darwin',
+    'aarch64-unknown-linux-gnu',
+    'aarch64-unknown-linux-musl',
+    'x86_64-unknown-linux-gnu',
+    'x86_64-unknown-linux-musl',
+)
 INPUTS = ('LICENSE', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/ukai-jail/Cargo.toml',
           'crates/ukai-records/Cargo.toml', 'crates/ukai-jail/data/uts46_unicode17_tables.rs',
           BASE + 'release.json', BASE + 'WEBPKI_ROOTS_LICENSE', BASE + 'UNICODE_LICENSE', BASE + 'notices.py')
@@ -57,8 +63,13 @@ def checked(read):
     inventory = json.loads(read(INVENTORY))
     require(inventory.get('schema') == SCHEMA and inventory.get('targets') == list(TARGETS),
             'Invalid notice inventory schema or target matrix')
-    require(set(json.loads(read(BASE + 'release.json'))['jail']['elf_machine_by_target']) ==
-            {target for target in TARGETS if target.endswith('-unknown-linux-gnu')}, 'Notice target matrix differs from release targets')
+    jail_release = json.loads(read(BASE + 'release.json'))['jail']
+    expected_linux = (
+        set(jail_release['elf_machine_by_target'])
+        | set(jail_release.get('static_elf_machine_by_target', {}))
+    )
+    require(expected_linux == {target for target in TARGETS if '-unknown-linux-' in target},
+            'Notice target matrix differs from release targets')
     require(set(inventory['inputs_sha256']) == set(INPUTS), 'Incomplete notice input guard')
     for path in INPUTS:
         require(digest(read(path)) == inventory['inputs_sha256'][path],

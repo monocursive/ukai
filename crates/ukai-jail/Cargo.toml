@@ -49,17 +49,8 @@ uuid = { workspace = true, features = ["v4"] }
 [build-dependencies]
 sha2.workspace = true
 
-# The ES custody shim (jail-macos §4.1) is compiled by build.rs for macOS
-# targets only; `cc` stays a local, single-crate dependency.
-[target.'cfg(target_os = "macos")'.build-dependencies]
-cc = "1"
-
 [dev-dependencies]
 jsonschema.workspace = true
-# The macOS sandbox tests #[path]-include src/platform/macos/{sandbox,setuid}.rs
-# so they exercise the exact shipped sources; the modules use sha2 (the
-# template digest) and libc (kern.osversion), which are regular dependencies
-# and therefore not visible to integration tests without these lines.
 sha2.workspace = true
 libc.workspace = true
 # The conformance suite drives the real jail through the shared harness and

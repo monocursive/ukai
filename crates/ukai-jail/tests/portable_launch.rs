@@ -520,9 +520,11 @@ fn i02_the_bundled_profiles_are_valid_experimental_data_for_the_agent_jail() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 16);
-    assert!(names.iter().any(|name| name == "claude-vault.toml"));
-    assert!(names.iter().any(|name| name == "opencode-vault.toml"));
+    assert_eq!(
+        names,
+        vec!["claude.toml", "codex.toml", "gemini.toml", "opencode.toml"],
+        "only the four Tier-1 vault-backed profiles ship bundled"
+    );
     for name in &names {
         let text = std::fs::read_to_string(directory.join(name)).unwrap();
         assert!(
@@ -540,33 +542,44 @@ fn i02_the_bundled_profiles_are_valid_experimental_data_for_the_agent_jail() {
         .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         assert_eq!(profile.jail, ProfileName::Agent, "{name}");
         assert!(profile.needs_vendor_state(), "{name}");
+        assert!(
+            !profile.credentials.is_empty(),
+            "{name}: Tier-1 bundled profiles must ship vaulted credentials"
+        );
+        assert!(
+            !profile.network_allow.is_empty(),
+            "{name}: Tier-1 bundled profiles must declare explicit API hosts"
+        );
         for credential in &profile.credentials {
             assert!(
                 credential.source.as_bytes().starts_with(b"/home/op/"),
                 "{name}: sources are the node's own files beneath the operator home"
             );
-            // J12: a bundled vault credential the agent finds under its own
-            // name is bound to the resolved program, and says how to provide
-            // its source.
-            if let Some(vault) = &credential.vault
-                && vault.env.is_some()
-            {
-                assert_eq!(vault.binaries, ["@program"], "{name}: {}", credential.id);
-                assert!(profile.hints.contains_key(&credential.id), "{name}");
-            }
+            // Every bundled credential must be vaulted, bound to `@program`,
+            // scoped to TLS-only hosts, and include a setup hint.
+            let vault = credential
+                .vault
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name}: {} must use mode = \"vault\"", credential.id));
+            assert_eq!(vault.binaries, ["@program"], "{name}: {}", credential.id);
+            assert!(
+                !vault.hosts.is_empty() && !vault.allow_plaintext,
+                "{name}: {} must restrict hosts to TLS only (allow_plaintext = false)",
+                credential.id
+            );
+            assert!(profile.hints.contains_key(&credential.id), "{name}");
         }
-        // §6.1 keeps credentials and allowed hosts off `tool`; the bundled
-        // profiles ship their credential blocks commented out, so the
-        // refusal is exercised only where one (or a host list) is declared.
-        if !profile.credentials.is_empty() || !profile.network_allow.is_empty() {
-            assert!(launch_profile::check_jail_permits(ProfileName::Tool, &profile).is_err());
-        }
+        // §6.1 keeps credentials and allowed hosts off `tool`.
+        assert!(launch_profile::check_jail_permits(ProfileName::Tool, &profile).is_err());
     }
 }
 
 #[test]
 fn bundled_resolution_uses_embedded_data_only_when_operator_file_is_absent() {
     let fixture = Fixture::new();
+    let credentials_dir = fixture.config.join("credentials");
+    private_dir(&credentials_dir);
+    fixture_file(&credentials_dir.join("openai"), b"fixture-openai-token");
     let plan = fixture
         .plan(launch_args("codex", &fixture.workspace))
         .unwrap();
@@ -1630,36 +1643,6 @@ fn c02_a_replaced_vendor_state_directory_is_never_deleted() {
 /// path refuses before staging. Each macOS gate case has its own process.
 #[test]
 fn an_agent_launch_profile_is_refused_before_staging_as_plain_agent_is() {
-    #[cfg(target_os = "macos")]
-    let gate_enabled = match std::env::var("UKAI_TEST_SHARED_LAUNCH_GATE") {
-        Err(std::env::VarError::NotPresent) => {
-            for gate in ["off", "dev"] {
-                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-                command
-                    .args([
-                        "--exact",
-                        "an_agent_launch_profile_is_refused_before_staging_as_plain_agent_is",
-                        "--nocapture",
-                    ])
-                    .env("UKAI_TEST_SHARED_LAUNCH_GATE", gate)
-                    .env_remove("UKAI_JAIL_MACOS_NATIVE");
-                if gate == "dev" {
-                    command.env("UKAI_JAIL_MACOS_NATIVE", "dev");
-                }
-                let output = command.output().unwrap();
-                assert!(
-                    output.status.success(),
-                    "gate={gate}: {}\n{}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-            return;
-        }
-        Ok(gate) if gate == "off" => false,
-        Ok(gate) if gate == "dev" => true,
-        other => panic!("unexpected native gate test case: {other:?}"),
-    };
     let fixture = Fixture::new();
     let auth = fixture.credential("auth.json", b"a");
     let config = fixture.credential("config.toml", b"b");
@@ -1708,11 +1691,7 @@ fn an_agent_launch_profile_is_refused_before_staging_as_plain_agent_is() {
         )
     };
     #[cfg(target_os = "macos")]
-    let (code, remediation) = if gate_enabled {
-        (ErrorCode::MissingCapability, Remediation::Unsupported)
-    } else {
-        (ErrorCode::UnsupportedPlatform, Remediation::Unsupported)
-    };
+    let (code, remediation) = (ErrorCode::UnsupportedPlatform, Remediation::Unsupported);
     #[cfg(not(target_os = "macos"))]
     let (code, remediation) = (ErrorCode::MissingCapability, Remediation::HostSetup);
     let stage = ukai_jail::records::ErrorStage::Probing;
@@ -1996,6 +1975,7 @@ fn doctor_readiness_needs_every_credential_and_reports_support_apart_from_it() {
             ..Selection::default()
         },
         json: true,
+        fix: false,
     };
     let report = supervisor::doctor(&ctx, &args).unwrap();
     assert!(report.ready);

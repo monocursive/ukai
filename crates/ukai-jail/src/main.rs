@@ -682,10 +682,6 @@ fn closed_set() -> Option<&'static str> {
 
 /// [`closed_set`] for a stated OS and architecture.
 fn closed_set_for(linux: bool, arch: &str) -> Option<&'static str> {
-    #[cfg(all(target_os = "macos", not(ukai_es_sdk_absent)))]
-    if !linux && ukai_jail::profiles::J17_OBSERVE {
-        return Some(ukai_jail::platform::macos::observe::OBSERVATION_SET);
-    }
     (linux && ukai_jail::platform::linux::seccomp::tables_cover(arch))
         .then(CoverageSummary::linux_closed_set)
 }
@@ -1125,6 +1121,9 @@ fn doctor(context: &Context, args: &DoctorArgs) -> ExitCode {
         print_json(&doctor_json(&report));
     } else {
         print_doctor_text(&report);
+        if args.fix {
+            print!("{}", doctor_fix_text(&report));
+        }
     }
     // §6.4: `doctor` uses 125 when the requested execution plan is unsupported
     // or unavailable, including macOS execution.
@@ -1359,36 +1358,6 @@ fn doctor_text(report: &DoctorReport) -> String {
             }
         }
     }
-    // J16 (jail-macos.md §4.10): the macOS host facts `doctor` measured —
-    // the ES entitlement, the sandbox-exec profile compile, the loopback
-    // binds and the boot sysctls. Each names the probe row it came from;
-    // a probe that did not answer names its reason.
-    if report.platform.os == records::Os::Macos {
-        let find = |name: &str| {
-            report
-                .capabilities
-                .iter()
-                .find(|capability| capability.name == name)
-        };
-        let line = |capability: Option<&Capability>, label: &str| match capability {
-            Some(capability) => format!(
-                "macos_{label} status={} reason={}{}",
-                capability.status.as_str(),
-                capability.reason_code.as_deref().unwrap_or("unmeasured"),
-                capability
-                    .evidence_ref
-                    .as_deref()
-                    .map(|evidence| format!(" evidence={}", records::escape_control(evidence)))
-                    .unwrap_or_default()
-            ),
-            None => format!("macos_{label} unmeasured"),
-        };
-        for name in ["es_descendants", "seatbelt_profile", "loopback_bind"] {
-            let _ = writeln!(out, "{}", line(find(name), name));
-        }
-        let _ = writeln!(out, "{}", line(find("bootsessionuuid"), "bootsessionuuid"));
-        let _ = writeln!(out, "{}", line(find("maxprocperuid"), "maxprocperuid"));
-    }
     if let Some(state) = &report.persistent_state {
         let _ = writeln!(
             out,
@@ -1397,6 +1366,216 @@ fn doctor_text(report: &DoctorReport) -> String {
         );
     }
     let _ = writeln!(out, "ready {}", report.ready);
+    out
+}
+
+/// Guided, copy-pasteable host remediation printed by `doctor --fix`.
+/// Never modifies the host; matches the exact probe reasons reported above.
+fn doctor_fix_text(report: &DoctorReport) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let missing_credentials: Vec<_> = report
+        .launch
+        .as_ref()
+        .map(|launch| {
+            launch
+                .credentials
+                .iter()
+                .filter(|check| !check.available)
+                .map(|check| (&check.id, launch.hints.get(&check.id)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if report.ready && missing_credentials.is_empty() {
+        let _ = writeln!(out, "\nremediation: host is ready; no action needed");
+        return out;
+    }
+
+    let _ = writeln!(
+        out,
+        "\nremediation (dry-run guidance; run commands yourself):"
+    );
+    if report.platform.os == records::Os::Macos {
+        let _ = writeln!(
+            out,
+            "- macOS native execution is retired; run through the warm Linux VM (`--vm`):"
+        );
+        let _ = writeln!(out, "    ukai-jail run --vm --profile tool -- /bin/true");
+        let _ = writeln!(
+            out,
+            "  Install or verify the VM runtime with `ukai-vm` (Apple Silicon, macOS 27+)."
+        );
+        return out;
+    }
+
+    let has_reason = |needle: &str| {
+        report
+            .capabilities
+            .iter()
+            .filter(|cap| !cap.satisfies())
+            .any(|cap| cap.reason_code.as_deref() == Some(needle))
+    };
+    let has_reason_prefix = |prefix: &str| {
+        report
+            .capabilities
+            .iter()
+            .filter(|cap| !cap.satisfies())
+            .any(|cap| {
+                cap.reason_code
+                    .as_deref()
+                    .is_some_and(|code| code.starts_with(prefix))
+            })
+    };
+    let has_unavailable_cap = |name: &str| {
+        report
+            .capabilities
+            .iter()
+            .any(|cap| !cap.satisfies() && cap.name == name)
+    };
+    let has_unavailable_prefix = |prefix: &str| {
+        report
+            .capabilities
+            .iter()
+            .any(|cap| !cap.satisfies() && cap.name.starts_with(prefix))
+    };
+
+    let mut printed = false;
+
+    if has_reason_prefix("vm:not-measured:") {
+        printed = true;
+        let _ = writeln!(
+            out,
+            "- VM guest image: the installed guest image has not been measured for this build's \
+             requirements. Update or rebuild the VM image to match this ukai-jail version."
+        );
+    }
+
+    if has_reason("bwrap_too_old") || has_reason("backend_unavailable") {
+        printed = true;
+        let _ = writeln!(
+            out,
+            "- bubblewrap >= 0.10.0 required for descriptor-pinned `--bind-fd` mounts \
+             (Ubuntu 24.04 ships 0.9.0; do not downgrade security):"
+        );
+        let _ = writeln!(
+            out,
+            "    sudo apt-get update && sudo apt-get install -y meson ninja-build pkg-config libcap-dev gcc"
+        );
+        let _ = writeln!(
+            out,
+            "    curl -fsSL https://github.com/containers/bubblewrap/releases/download/v0.11.1/bubblewrap-0.11.1.tar.xz | tar -xJ"
+        );
+        let _ = writeln!(
+            out,
+            "    cd bubblewrap-0.11.1 && meson setup _build --prefix=/usr/local && ninja -C _build && sudo ninja -C _build install"
+        );
+        let _ = writeln!(
+            out,
+            "  Then authorize ONLY `/usr/local/bin/bwrap` under Ubuntu 24.04+ AppArmor \
+             (never globally disable `kernel.apparmor_restrict_unprivileged_userns`):"
+        );
+        let _ = writeln!(out, "    sudo tee /etc/apparmor.d/ukai-bwrap <<'EOF'");
+        let _ = writeln!(out, "    abi <abi/4.0>,");
+        let _ = writeln!(out, "    include <tunables/global>");
+        let _ = writeln!(
+            out,
+            "    profile ukai-bwrap /usr/local/bin/bwrap flags=(unconfined) {{"
+        );
+        let _ = writeln!(out, "      userns,");
+        let _ = writeln!(out, "    }}");
+        let _ = writeln!(out, "    EOF");
+        let _ = writeln!(
+            out,
+            "    sudo apparmor_parser -r /etc/apparmor.d/ukai-bwrap"
+        );
+    } else if has_unavailable_cap("filesystem_containment")
+        || has_unavailable_cap("network_none")
+        || has_unavailable_cap("tree_termination")
+    {
+        printed = true;
+        let _ = writeln!(
+            out,
+            "- unprivileged user namespaces / AppArmor (Ubuntu 24.04+ blocks unprivileged userns \
+             unless the bwrap binary has a narrow profile):"
+        );
+        let _ = writeln!(out, "    BWRAP=$(command -v bwrap)");
+        let _ = writeln!(out, "    sudo tee /etc/apparmor.d/ukai-bwrap <<EOF");
+        let _ = writeln!(out, "    abi <abi/4.0>,");
+        let _ = writeln!(out, "    include <tunables/global>");
+        let _ = writeln!(out, "    profile ukai-bwrap $BWRAP flags=(unconfined) {{");
+        let _ = writeln!(out, "      userns,");
+        let _ = writeln!(out, "    }}");
+        let _ = writeln!(out, "    EOF");
+        let _ = writeln!(
+            out,
+            "    sudo apparmor_parser -r /etc/apparmor.d/ukai-bwrap"
+        );
+        let _ = writeln!(
+            out,
+            "  On Debian or hardened kernels, also ensure `sysctl kernel.unprivileged_userns_clone` is 1."
+        );
+    }
+
+    if has_reason("no_linger")
+        || has_reason("cgroup_unavailable")
+        || has_reason("cgroup_probe_failed")
+        || has_unavailable_cap("execution_boundary")
+        || has_unavailable_prefix("limit:")
+    {
+        printed = true;
+        let _ = writeln!(
+            out,
+            "- delegated cgroup v2 scope (needed for memory/pids/cpu limits and `--profile none`):"
+        );
+        let _ = writeln!(out, "    sudo loginctl enable-linger \"$USER\"");
+        let _ = writeln!(
+            out,
+            "  Verify delegated controllers with: systemd-run --user --scope -p Delegate=yes true"
+        );
+    }
+
+    if has_reason("ptrace_denied") || has_unavailable_cap("closed_set_observation") {
+        printed = true;
+        let _ = writeln!(
+            out,
+            "- syscall tracing (`--trace` / `--observe on`): default chokepoint mode needs no ptrace."
+        );
+        let _ = writeln!(
+            out,
+            "  To enable `--trace`, ensure `sysctl kernel.yama.ptrace_scope` is 0 or 1 \
+             (values 2 and 3 block descendant tracing)."
+        );
+    }
+
+    for (id, hint) in &missing_credentials {
+        printed = true;
+        let escaped_id = records::escape_control(id);
+        match hint {
+            Some(hint) => {
+                let _ = writeln!(
+                    out,
+                    "- credential `{escaped_id}`: {}",
+                    records::escape_control(hint)
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "- credential `{escaped_id}`: store it with `ukai-jail credential set {escaped_id}`"
+                );
+            }
+        }
+    }
+
+    if !printed {
+        let _ = writeln!(
+            out,
+            "- inspect the unavailable capability reason codes above and re-run `ukai-jail doctor`"
+        );
+    }
+
     out
 }
 
@@ -1859,18 +2038,6 @@ fn internal_subcommand() -> Option<ExitCode> {
         // The in-namespace loopback bridge (jail-v1 §10)
         #[cfg(target_os = "linux")]
         "__bridge" => ukai_jail::platform::linux::bridge::bridge_main(&args[2..]),
-        // The guardian, the second custodian (jail-macos §4.2–§4.6).
-        // Dispatched before any configuration, policy or I/O setup
-        // (§4.1 rule 2).
-        #[cfg(target_os = "macos")]
-        "__guardian" => Some(ukai_jail::platform::macos::guardian::guardian_main(
-            &args[2..],
-        )),
-        // The launcher inside the final boundary (jail-macos §4.3 step 4).
-        // Dispatched before any configuration, policy or I/O setup, like
-        // the guardian and Linux's `__launch`. `launch_main` never returns.
-        #[cfg(target_os = "macos")]
-        "__launch-macos" => ukai_jail::platform::macos::launcher::launch_main(&args[2..]),
         _ => None,
     }
 }
@@ -2298,15 +2465,7 @@ mod tests {
             assert_eq!(closed_set_for(true, arch), None, "{arch}");
         }
         for arch in ["x86_64", "aarch64"] {
-            assert_eq!(
-                closed_set_for(false, arch),
-                if cfg!(all(target_os = "macos", not(ukai_es_sdk_absent))) {
-                    Some("macos-closed-v1")
-                } else {
-                    None
-                },
-                "macOS {arch}"
-            );
+            assert_eq!(closed_set_for(false, arch), None, "macOS {arch}");
         }
         // And the running binary uses exactly that rule.
         assert_eq!(
@@ -2393,6 +2552,77 @@ mod tests {
         assert_ne!(
             build_provenance::digest([("a", &b"xy"[..])]),
             build_provenance::digest([("A", &b"xy"[..])])
+        );
+    }
+
+    #[test]
+    fn doctor_fix_emits_targeted_ubuntu_24_04_and_macos_guidance() {
+        use ukai_jail::capability::{Capability, CapabilityScope, CapabilityStatus};
+        use ukai_jail::records::{Os, PlatformRecord};
+
+        let make_report = |os: Os, capabilities: Vec<Capability>, ready: bool| DoctorReport {
+            platform: PlatformRecord {
+                os,
+                arch: "x86_64".to_owned(),
+                kernel: "6.8.0".to_owned(),
+            },
+            requirements: Vec::new(),
+            capabilities,
+            ready,
+            launch: None,
+            workspace: None,
+            terminal: ukai_jail::terminal::Decision::Detached(None),
+            legacy_tiocsti: None,
+            persistent_state: None,
+        };
+
+        let ready = doctor_fix_text(&make_report(Os::Linux, Vec::new(), true));
+        assert!(ready.contains("host is ready"), "{ready}");
+
+        let ubuntu_old_bwrap = doctor_fix_text(&make_report(
+            Os::Linux,
+            vec![
+                Capability {
+                    name: "filesystem_containment".to_owned(),
+                    status: CapabilityStatus::Unavailable,
+                    scope: CapabilityScope::Tree,
+                    mechanism: None,
+                    reason_code: Some("bwrap_too_old".to_owned()),
+                    measured_at: None,
+                    evidence_ref: None,
+                },
+                Capability {
+                    name: "execution_boundary".to_owned(),
+                    status: CapabilityStatus::Unavailable,
+                    scope: CapabilityScope::Tree,
+                    mechanism: None,
+                    reason_code: Some("no_linger".to_owned()),
+                    measured_at: None,
+                    evidence_ref: None,
+                },
+            ],
+            false,
+        ));
+        assert!(
+            ubuntu_old_bwrap.contains("bubblewrap-0.11.1")
+                && ubuntu_old_bwrap.contains("/etc/apparmor.d/ukai-bwrap")
+                && ubuntu_old_bwrap.contains("loginctl enable-linger"),
+            "{ubuntu_old_bwrap}"
+        );
+
+        let macos = doctor_fix_text(&make_report(
+            Os::Macos,
+            vec![Capability::unsupported(
+                "tree_termination",
+                CapabilityScope::Tree,
+                "unsupported_platform",
+            )],
+            false,
+        ));
+        assert!(macos.contains("--vm"), "{macos}");
+        assert!(
+            !macos.contains("bwrap") && !macos.contains("apparmor") && !macos.contains("cgroup"),
+            "macOS remediation must not mention Linux mechanisms: {macos}"
         );
     }
 }

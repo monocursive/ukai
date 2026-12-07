@@ -32,13 +32,14 @@ else
     echo 'sha256sum or shasum is required for checksum verification.' >&2; exit 2
 fi
 case "$(uname -s):$(uname -m)" in
-    Linux:x86_64) target=x86_64-unknown-linux-gnu ;;
-    Linux:aarch64|Linux:arm64) target=aarch64-unknown-linux-gnu ;;
+    Linux:x86_64) arch=x86_64 ;;
+    Linux:aarch64|Linux:arm64) arch=aarch64 ;;
     Darwin:*)
         echo 'ukai-jail is not released for macOS: native execution refuses. On Apple Silicon, use the Ukai VM preview: https://ukai.sh/guide/#macos-vm-preview' >&2
         exit 2 ;;
     *) echo 'Unsupported operating system or architecture.' >&2; exit 2 ;;
 esac
+target="${arch}-unknown-linux-gnu"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 fetch() {
@@ -48,8 +49,13 @@ fetch() {
 fetch SHA256SUMS
 fetch SHA256SUMS.minisig
 minisign -Vm "$work/SHA256SUMS" -x "$work/SHA256SUMS.minisig" -P "$public_key" >/dev/null || { echo 'SHA256SUMS signature verification failed.' >&2; exit 1; }
-# Archive names carry the release version; the manifest must name exactly one
-# archive for this platform, so a directory never installs a surprising one.
+# Archive names carry the release version; prefer a static musl archive if
+# present in the signed manifest, otherwise require the glibc archive for this
+# architecture. Exactly one archive for the selected target must be present.
+musl_target="${arch}-unknown-linux-musl"
+if awk -v suffix="-$musl_target.tar.gz" '$2 ~ suffix "$" { found = 1 } END { exit !found }' "$work/SHA256SUMS"; then
+    target=$musl_target
+fi
 artifact=$(awk -v suffix="-$target.tar.gz" '
     $2 ~ suffix "$" { name = $2; count++ }
     END { if (count == 1) print name; if (count != 1) exit 1 }' "$work/SHA256SUMS") || {

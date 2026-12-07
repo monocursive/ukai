@@ -82,7 +82,7 @@ mod tests {
         let before = amended.clone();
         amended
             .amend(why("observation.mode"), |snapshot| {
-                snapshot.observation.mode = ObserveMode::Off;
+                snapshot.observation.mode = ObserveMode::On;
                 Ok(())
             })
             .unwrap();
@@ -94,7 +94,7 @@ mod tests {
         );
         assert_ne!(
             amended.requirements, before.requirements,
-            "observation off drops the closed-set requirement"
+            "observation on adds the closed-set requirement"
         );
         assert_eq!(amended.provenance.last(), why("observation.mode").last());
 
@@ -103,7 +103,7 @@ mod tests {
         reason[0].origin = "operator-config:config.toml".to_owned();
         other
             .amend(reason, |snapshot| {
-                snapshot.observation.mode = ObserveMode::Off;
+                snapshot.observation.mode = ObserveMode::On;
                 Ok(())
             })
             .unwrap();

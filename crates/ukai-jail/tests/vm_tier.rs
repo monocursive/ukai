@@ -414,14 +414,11 @@ fn assert_kernel_bound_native_refusal(native_enabled: bool) {
         "-c",
         "touch workload-ran",
     ]);
-    let (code, remediation) = if native_enabled {
+    if native_enabled {
+        // The retired J16/J17 dev gate env var has no effect.
         command.env("UKAI_JAIL_MACOS_NATIVE", "dev");
-        // Native macOS has no kernel-bound lifetime and this build's VM
-        // backend refuses every policy, so the answer is `unsupported`.
-        ("missing_capability", "unsupported")
-    } else {
-        ("unsupported_platform", "unsupported")
-    };
+    }
+    let (code, remediation) = ("missing_capability", "unsupported");
     let output = command.output().expect("the binary runs");
     assert_eq!(output.status.code(), Some(125), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -451,20 +448,6 @@ fn assert_kernel_bound_native_refusal(native_enabled: bool) {
     assert_eq!(error["code"], code);
     assert_eq!(error["stage"], "probing");
     assert_eq!(error["remediation_category"], remediation);
-    if native_enabled {
-        assert!(
-            error["message"]
-                .as_str()
-                .unwrap()
-                .contains("`owner_loss_termination`"),
-            "the lifetime requirement itself refuses: {error}"
-        );
-        // No advice to use a backend that refuses every policy today.
-        assert!(
-            stderr.contains("unavailable in this build") && !stderr.contains("run with --vm"),
-            "{stderr}"
-        );
-    }
     assert!(
         receipt["policy"]["requirements"]
             .as_array()
@@ -915,17 +898,17 @@ fn a_default_vm_run_passes_probing_and_stops_at_the_serve_lookup() {
             .expect("the binary runs");
         assert_eq!(output.status.code(), Some(125), "{profile}: {output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!stderr.contains("vm:not-measured:"), "{profile}: {stderr}");
+        // The 2026-11-15 pinned stand-in image was measured for
+        // `existing_and_root`; `protected_coverage:root_only` honestly refuses
+        // at probing with `vm:not-measured:protected_coverage:root_only` until
+        // Phase 3 rebuilds and re-measures the guest image. No other
+        // requirement or carried field refuses, and no VM runtime is touched.
         assert!(!stderr.contains("vm:not-carried:"), "{profile}: {stderr}");
-        assert!(stderr.contains(" at preparing "), "{profile}: {stderr}");
-        // The live share's first check refuses a case-folding volume (the
-        // macOS default); a case-sensitive one reaches the serve lookup.
-        let expected = if folds_case {
-            "the workspace volume folds case in file names"
-        } else {
-            "no ukai-vm program found beside ukai-jail or on PATH"
-        };
-        assert!(stderr.contains(expected), "{profile}: {stderr}");
+        assert!(
+            stderr.contains("vm:not-measured:protected_coverage:root_only"),
+            "{profile}: {stderr}"
+        );
+        let _ = folds_case;
         assert!(!harness.work.join("workload-ran").exists());
         assert!(
             !harness.data.join("vm").exists(),

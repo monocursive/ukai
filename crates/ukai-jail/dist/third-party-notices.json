@@ -2494,15 +2494,15 @@
     }
   ],
   "inputs_sha256": {
-    "Cargo.lock": "7c9fefcf0b1ae4935a525dcc9bb26c873f56c817e15c5f8c8106bcb5c3307bc3",
+    "Cargo.lock": "47288365ab8109cd52370b0255962bc32ee3e8e95e5b39958dbc9d40bfa8bebd",
     "Cargo.toml": "3cc10c9a71a628d9f3183aa8dd58985de1278c1d2b4bf576aed41c3de81a031e",
     "LICENSE": "38184627dc06fbee992333e9d7009f4d9efdc724f00edf305067e266fa8cab11",
-    "crates/ukai-jail/Cargo.toml": "a902287fabfd0b6c798113eec5265b4978c36895c0703e8f0caeb1e57fe0c043",
+    "crates/ukai-jail/Cargo.toml": "88ecc753e2d7d49be12a9ce1beefb8665752959287183d15ade2c8148ce8b170",
     "crates/ukai-jail/data/uts46_unicode17_tables.rs": "645e9fef4c807e756ec42eb4b6e1eb12ab91a5e36f8602cbd827e82f6668f714",
     "crates/ukai-jail/dist/UNICODE_LICENSE": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
     "crates/ukai-jail/dist/WEBPKI_ROOTS_LICENSE": "e271993808fec50ab29350b39539cdec611a9103f827e0aa26d61da70e2d33f8",
-    "crates/ukai-jail/dist/notices.py": "6f8ec489942893937769bc7fb1a1c2c641d58d826371f5ae39ceacd9077fd090",
-    "crates/ukai-jail/dist/release.json": "a0a05c5c2ecb237a6a2fe62c7c173903bd33220c346ac185dc475e02c0c73846",
+    "crates/ukai-jail/dist/notices.py": "de63fc7141d16a3abea9e3d1d30cbca4835fdbc937305017ed5c1bc7b10e9e22",
+    "crates/ukai-jail/dist/release.json": "057a91017dd61c50ded7e8b57847ce5dfc275d36f6ff65aed9e24cb1949f3f8e",
     "crates/ukai-records/Cargo.toml": "c13609044b387af128792c8dcbc562d80cb08ef87c8c6404190de05744b4582e",
     "rust-toolchain.toml": "740e56dec60a3bf551dcecbc05811bb86fba460a57d9a7fe1e706d8a35de4543"
   },
@@ -2515,7 +2515,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.0"
     },
@@ -2527,7 +2529,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.14"
     },
@@ -2539,7 +2543,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.0"
     },
@@ -2551,7 +2557,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.1.5"
     },
@@ -2563,7 +2571,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.22.1"
     },
@@ -2575,7 +2585,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.23.1"
     },
@@ -2587,7 +2599,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.10.4"
     },
@@ -2599,7 +2613,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.12.1"
     },
@@ -2611,7 +2627,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.5"
     },
@@ -2623,7 +2641,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "4.6.7"
     },
@@ -2635,7 +2655,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "4.6.7"
     },
@@ -2647,7 +2669,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "4.6.7"
     },
@@ -2659,7 +2683,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.1.1"
     },
@@ -2671,7 +2697,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.5"
     },
@@ -2683,7 +2711,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.2.17"
     },
@@ -2695,7 +2725,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.1.7"
     },
@@ -2707,7 +2739,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.5.8"
     },
@@ -2719,7 +2753,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.10.7"
     },
@@ -2731,7 +2767,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.2"
     },
@@ -2743,7 +2781,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.14.7"
     },
@@ -2755,7 +2795,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.2.17"
     },
@@ -2767,7 +2809,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.4.3"
     },
@@ -2779,7 +2823,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.17.1"
     },
@@ -2791,7 +2837,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.5.0"
     },
@@ -2803,7 +2851,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.5.0"
     },
@@ -2815,7 +2865,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.10.1"
     },
@@ -2827,7 +2879,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "2.14.2"
     },
@@ -2839,7 +2893,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.70.2"
     },
@@ -2851,7 +2907,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.18"
     },
@@ -2863,7 +2921,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.2.189"
     },
@@ -2875,7 +2935,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.4.34"
     },
@@ -2887,7 +2949,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "2.8.3"
     },
@@ -2899,7 +2963,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.2.2"
     },
@@ -2911,7 +2977,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.21.4"
     },
@@ -2923,7 +2991,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "4.0.0"
     },
@@ -2935,7 +3005,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "2.3.2"
     },
@@ -2947,7 +3019,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.2.0"
     },
@@ -2959,7 +3033,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.107"
     },
@@ -2971,7 +3047,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.47"
     },
@@ -2983,7 +3061,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.14.10"
     },
@@ -2995,7 +3075,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.17.14"
     },
@@ -3007,7 +3089,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.23.46"
     },
@@ -3019,7 +3103,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.15.1"
     },
@@ -3031,7 +3117,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.103.16"
     },
@@ -3043,7 +3131,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.229"
     },
@@ -3055,7 +3145,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.229"
     },
@@ -3067,7 +3159,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.229"
     },
@@ -3079,7 +3173,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.151"
     },
@@ -3091,7 +3187,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.6.9"
     },
@@ -3103,7 +3201,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.10.7"
     },
@@ -3115,7 +3215,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.10.9"
     },
@@ -3127,7 +3229,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.11.1"
     },
@@ -3139,7 +3243,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "2.6.1"
     },
@@ -3151,7 +3257,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "3.0.6"
     },
@@ -3163,7 +3271,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.3.55"
     },
@@ -3175,7 +3285,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.1.9"
     },
@@ -3187,7 +3299,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.8.23"
     },
@@ -3199,7 +3313,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.6.11"
     },
@@ -3211,7 +3327,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.22.27"
     },
@@ -3223,7 +3341,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.1.2"
     },
@@ -3235,7 +3355,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.20.1"
     },
@@ -3247,7 +3369,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.26"
     },
@@ -3259,7 +3383,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.9.0"
     },
@@ -3271,7 +3397,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "3.4.2"
     },
@@ -3283,7 +3411,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.6.4"
     },
@@ -3295,7 +3425,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.8.1"
     },
@@ -3307,7 +3439,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.2.2"
     },
@@ -3319,7 +3453,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.26.1"
     },
@@ -3331,7 +3467,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.10"
     },
@@ -3343,7 +3481,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.7.15"
     },
@@ -3355,7 +3495,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "0.6.0"
     },
@@ -3367,7 +3509,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.9.0"
     },
@@ -3379,7 +3523,9 @@
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-gnu"
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl"
       ],
       "version": "1.0.23"
     }
@@ -3403,6 +3549,8 @@
   "targets": [
     "aarch64-apple-darwin",
     "aarch64-unknown-linux-gnu",
-    "x86_64-unknown-linux-gnu"
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl"
   ]
 }

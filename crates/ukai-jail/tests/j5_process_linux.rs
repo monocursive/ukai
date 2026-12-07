@@ -448,7 +448,14 @@ fn owner_plan(
 ) -> ExpectedPlan {
     use std::os::unix::ffi::OsStrExt as _;
     let output = std::process::Command::new(harness::jail_path())
-        .args(["explain", "--json", "--profile", profile, "--workspace"])
+        .args([
+            "explain",
+            "--json",
+            "--profile",
+            profile,
+            "--trace",
+            "--workspace",
+        ])
         .arg(workspace)
         .env("UKAI_DATA_DIR", jail.data_dir())
         .env("UKAI_CONFIG_DIR", jail.config_dir())
@@ -522,7 +529,7 @@ fn owned_run(
     }
     let spawned = jail
         .arg("run")
-        .args(["--profile", "tool", "--workspace"])
+        .args(["--profile", "tool", "--trace", "--workspace"])
         .arg(&workspace)
         .args(["--attempt-id", &attempt])
         .trace()
@@ -762,7 +769,7 @@ fn j5_x03_owner_helper() {
 
     let mut command = std::process::Command::new(&jail_bin);
     command
-        .args(["run", "--profile", "tool", "--workspace"])
+        .args(["run", "--profile", "tool", "--trace", "--workspace"])
         .arg(&workspace)
         .args(["--gate-fd", "3", "--"])
         .arg(&fixture)
@@ -1265,56 +1272,27 @@ fn observe_off_run(profile: &str, target: &[&str]) -> (Option<i32>, Vec<String>,
     (run.code(), lines, common::last_receipt(&run))
 }
 
-/// With observation off, a target that ends before the supervisor can see
-/// its new image leaves exec unconfirmed: the outcome stays an honest
-/// `unknown`, and §6.4 makes the exit 1 a tool error with a stable code and
-/// one stderr line — not a bare exit 1 with an empty `errors[]` and nothing
-/// on stderr (found by the J5-C and J5-E reviews). A target that lives long
-/// enough to be seen still exits 0 with no error.
+/// Without ptrace (`--observe off` / chokepoint default), a fast command like
+/// `/bin/true` still confirms exec cleanly via the launcher's `O_CLOEXEC`
+/// error-pipe protocol (zero error bytes + EOF + normal backend exit `< 128`),
+/// so it never flakes with `exec_unconfirmed` (exit 1).
 #[test]
-fn observe_off_an_unconfirmed_fast_exec_is_the_coded_error_exec_unconfirmed() {
+fn observe_off_fast_exec_confirms_cleanly_without_ptrace() {
     if !common::live() {
         return;
     }
     for profile in ["tool", "agent"] {
-        // `/bin/true` ends within microseconds; a few tries make sure the
-        // unconfirmed branch is actually reached, and every unconfirmed run
-        // must carry the code.
-        let mut unconfirmed = 0;
         for _ in 0..5 {
             let (code, stderr, receipt) = observe_off_run(profile, &["/bin/true"]);
-            if receipt["exec_observed"] == true {
-                assert_eq!(code, Some(0), "{profile}: a confirmed exec of true");
-                continue;
-            }
-            unconfirmed += 1;
             assert_eq!(
-                receipt["outcome"]["kind"], "unknown",
-                "{profile}: {receipt:#}"
+                receipt["exec_observed"], true,
+                "{profile}: fast /bin/true must confirm exec: {receipt:#}"
             );
-            assert_eq!(code, Some(1), "{profile}: exit 1 is a tool error");
-            let errors = receipt["errors"].as_array().expect("errors[]");
-            assert_eq!(
-                errors.first().map(|error| error["code"].clone()),
-                Some(Value::from("exec_unconfirmed")),
-                "{profile}: {receipt:#}"
-            );
-            assert_eq!(errors[0]["stage"], "running", "{profile}");
-            assert_eq!(errors[0]["remediation_category"], "configuration");
-            assert!(
-                errors[0]["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains("--observe on")),
-                "{profile}: the message does not say how to confirm the exec: {}",
-                errors[0]
-            );
-            assert_eq!(stderr.len(), 1, "{profile}: one stderr line: {stderr:?}");
-            assert!(stderr[0].contains("exec_unconfirmed"), "{stderr:?}");
+            assert_eq!(code, Some(0), "{profile}: {stderr:?}");
+            assert_eq!(receipt["outcome"]["kind"], "exited", "{profile}");
+            assert_eq!(receipt["outcome"]["code"], 0, "{profile}");
+            assert_eq!(receipt["errors"], serde_json::json!([]), "{profile}");
         }
-        assert!(
-            unconfirmed > 0,
-            "{profile}: never reached the unconfirmed branch"
-        );
 
         // A target that lives long enough to be seen is confirmed and clean.
         let (code, stderr, receipt) = observe_off_run(profile, &["/bin/sh", "-c", "sleep 0.3"]);

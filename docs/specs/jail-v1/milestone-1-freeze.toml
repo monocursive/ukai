@@ -13,7 +13,7 @@ rust_version = "1.98.1"
 
 # Cargo.lock, byte for byte
 [cargo_lock]
-sha256 = "7c9fefcf0b1ae4935a525dcc9bb26c873f56c817e15c5f8c8106bcb5c3307bc3"
+sha256 = "47288365ab8109cd52370b0255962bc32ee3e8e95e5b39958dbc9d40bfa8bebd"
 packages = 194
 
 # The seccomp programs' digests, from docs/specs/jail-v1/evidence/seccomp-table-*.txt
@@ -83,65 +83,6 @@ backend_etc_paths = ["/etc/ssl", "/etc/resolv.conf", "/etc/passwd", "/etc/group"
 # copies into the sandbox, and the hosts it allows.
 
 [[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/aider.toml"
-name = "aider"
-jail = "agent"
-home_is_state = true
-state_subdirs = ["config", "data", "cache", "state"]
-state = "attempt"
-state_discard = []
-network_allow = []
-program_root = 1
-credentials_one_of = []
-environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
-
-[[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/amp.toml"
-name = "amp"
-jail = "agent"
-home_is_state = true
-state_subdirs = ["config", "data", "cache", "state"]
-state = "attempt"
-state_discard = []
-network_allow = []
-program_root = 1
-credentials_one_of = []
-environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
-
-[[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/auggie.toml"
-name = "auggie"
-jail = "agent"
-home_is_state = true
-state_subdirs = ["config", "data", "cache", "state"]
-state = "attempt"
-state_discard = []
-network_allow = []
-program_root = 1
-credentials_one_of = []
-environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
-
-[[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/claude-vault.toml"
-name = "claude-vault"
-jail = "agent"
-state_var = "CLAUDE_CONFIG_DIR"
-home_is_state = false
-state_subdirs = []
-state = "attempt"
-state_discard = []
-network_allow = ["api.anthropic.com"]
-program_root = 1
-credentials_one_of = []
-environment = "{\"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\":\"1\"}"
-[[launch_profile.credential]]
-id = "anthropic"
-source = "~/.config/ukai/credentials/anthropic"
-dest = ""
-mode = "vault"
-definition = "{\"header\":{\"name\":\"x-api-key\"},\"hosts\":[\"https://api.anthropic.com\"],\"mode\":\"vault\",\"source\":\"~/.config/ukai/credentials/anthropic\"}"
-
-[[launch_profile]]
 file = "crates/ukai-jail/profiles/launch/claude.toml"
 name = "claude"
 jail = "agent"
@@ -168,128 +109,43 @@ mode = "vault"
 definition = "{\"binaries\":[\"@program\"],\"env\":\"CLAUDE_CODE_OAUTH_TOKEN\",\"header\":{\"name\":\"authorization\",\"prefix\":\"Bearer \"},\"hint\":\"run `claude setup-token` on this host, then `ukai-jail credential set claude-oauth`\",\"hosts\":[\"https://api.anthropic.com\"],\"mode\":\"vault\",\"source\":\"@config/credentials/claude-oauth\"}"
 
 [[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/cline.toml"
-name = "cline"
-jail = "agent"
-home_is_state = true
-state_subdirs = ["config", "data", "cache", "state"]
-state = "attempt"
-state_discard = []
-network_allow = []
-program_root = 1
-credentials_one_of = []
-environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
-
-[[launch_profile]]
 file = "crates/ukai-jail/profiles/launch/codex.toml"
 name = "codex"
 jail = "agent"
 state_var = "CODEX_HOME"
 home_is_state = true
 state_subdirs = []
-state = "attempt"
-state_discard = []
-network_allow = ["*.openai.com"]
+state = "persistent"
+state_discard = ["auth.json"]
+network_allow = ["api.openai.com"]
 program_root = 1
-credentials_one_of = []
+credentials_one_of = ["openai"]
 environment = "{}"
-
-[[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/copilot.toml"
-name = "copilot"
-jail = "agent"
-home_is_state = true
-state_subdirs = ["config", "data", "cache", "state"]
-state = "attempt"
-state_discard = []
-network_allow = []
-program_root = 1
-credentials_one_of = []
-environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
-
-[[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/cursor.toml"
-name = "cursor"
-jail = "agent"
-home_is_state = true
-state_subdirs = ["config", "data", "cache", "state"]
-state = "attempt"
-state_discard = []
-network_allow = []
-program_root = 1
-credentials_one_of = []
-environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
-
-[[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/droid.toml"
-name = "droid"
-jail = "agent"
-home_is_state = true
-state_subdirs = ["config", "data", "cache", "state"]
-state = "attempt"
-state_discard = []
-network_allow = []
-program_root = 1
-credentials_one_of = []
-environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
+[[launch_profile.credential]]
+id = "openai"
+source = "@config/credentials/openai"
+dest = ""
+mode = "vault"
+definition = "{\"binaries\":[\"@program\"],\"env\":\"OPENAI_API_KEY\",\"header\":{\"name\":\"authorization\",\"prefix\":\"Bearer \"},\"hint\":\"store an OpenAI API key: `ukai-jail credential set openai`\",\"hosts\":[\"https://api.openai.com\"],\"mode\":\"vault\",\"source\":\"@config/credentials/openai\"}"
 
 [[launch_profile]]
 file = "crates/ukai-jail/profiles/launch/gemini.toml"
 name = "gemini"
 jail = "agent"
 home_is_state = true
-state_subdirs = ["config", "data", "cache", "state"]
-state = "attempt"
-state_discard = []
-network_allow = []
+state_subdirs = [".gemini", "config", "data", "cache", "state"]
+state = "persistent"
+state_discard = [".gemini/oauth_creds.json"]
+network_allow = ["generativelanguage.googleapis.com"]
 program_root = 1
-credentials_one_of = []
+credentials_one_of = ["gemini"]
 environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
-
-[[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/goose.toml"
-name = "goose"
-jail = "agent"
-home_is_state = true
-state_subdirs = ["config", "data", "cache", "state"]
-state = "attempt"
-state_discard = []
-network_allow = []
-program_root = 1
-credentials_one_of = []
-environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
-
-[[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/kilo.toml"
-name = "kilo"
-jail = "agent"
-home_is_state = true
-state_subdirs = ["config", "data", "cache", "state"]
-state = "attempt"
-state_discard = []
-network_allow = []
-program_root = 1
-credentials_one_of = []
-environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
-
-[[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/opencode-vault.toml"
-name = "opencode-vault"
-jail = "agent"
-home_is_state = true
-state_subdirs = ["config/opencode", "data/opencode", "cache/opencode", "state/opencode"]
-state = "attempt"
-state_discard = []
-network_allow = ["api.anthropic.com", "models.opencode.ai", "opencode.ai"]
-program_root = 1
-credentials_one_of = []
-environment = "{\"OPENCODE_DISABLE_AUTOUPDATE\":\"true\",\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
 [[launch_profile.credential]]
-id = "anthropic"
-source = "~/.config/ukai/credentials/anthropic"
+id = "gemini"
+source = "@config/credentials/gemini"
 dest = ""
 mode = "vault"
-definition = "{\"header\":{\"name\":\"x-api-key\"},\"hosts\":[\"https://api.anthropic.com\"],\"mode\":\"vault\",\"source\":\"~/.config/ukai/credentials/anthropic\"}"
+definition = "{\"binaries\":[\"@program\"],\"env\":\"GEMINI_API_KEY\",\"header\":{\"name\":\"x-goog-api-key\"},\"hint\":\"store a Gemini API key: `ukai-jail credential set gemini`\",\"hosts\":[\"https://generativelanguage.googleapis.com\"],\"mode\":\"vault\",\"source\":\"@config/credentials/gemini\"}"
 
 [[launch_profile]]
 file = "crates/ukai-jail/profiles/launch/opencode.toml"
@@ -297,25 +153,24 @@ name = "opencode"
 jail = "agent"
 home_is_state = true
 state_subdirs = ["config/opencode", "data/opencode", "cache/opencode", "state/opencode"]
-state = "attempt"
-state_discard = []
-network_allow = ["opencode.ai", "models.opencode.ai", "registry.npmjs.org"]
+state = "persistent"
+state_discard = ["data/opencode/auth.json"]
+network_allow = ["api.anthropic.com", "api.openai.com", "opencode.ai", "models.opencode.ai"]
 program_root = 1
-credentials_one_of = []
-environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
-
-[[launch_profile]]
-file = "crates/ukai-jail/profiles/launch/pi.toml"
-name = "pi"
-jail = "agent"
-home_is_state = true
-state_subdirs = ["config", "data", "cache", "state"]
-state = "attempt"
-state_discard = []
-network_allow = []
-program_root = 1
-credentials_one_of = []
-environment = "{\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
+credentials_one_of = ["anthropic", "openai"]
+environment = "{\"OPENCODE_DISABLE_AUTOUPDATE\":\"true\",\"XDG_CACHE_HOME\":{\"state\":\"cache\"},\"XDG_CONFIG_HOME\":{\"state\":\"config\"},\"XDG_DATA_HOME\":{\"state\":\"data\"},\"XDG_STATE_HOME\":{\"state\":\"state\"}}"
+[[launch_profile.credential]]
+id = "anthropic"
+source = "@config/credentials/anthropic"
+dest = ""
+mode = "vault"
+definition = "{\"binaries\":[\"@program\"],\"env\":\"ANTHROPIC_API_KEY\",\"header\":{\"name\":\"x-api-key\"},\"hint\":\"store an Anthropic API key: `ukai-jail credential set anthropic`\",\"hosts\":[\"https://api.anthropic.com\"],\"mode\":\"vault\",\"source\":\"@config/credentials/anthropic\"}"
+[[launch_profile.credential]]
+id = "openai"
+source = "@config/credentials/openai"
+dest = ""
+mode = "vault"
+definition = "{\"binaries\":[\"@program\"],\"env\":\"OPENAI_API_KEY\",\"header\":{\"name\":\"authorization\",\"prefix\":\"Bearer \"},\"hint\":\"store an OpenAI API key: `ukai-jail credential set openai`\",\"hosts\":[\"https://api.openai.com\"],\"mode\":\"vault\",\"source\":\"@config/credentials/openai\"}"
 
 # What every contained profile passes from the operator's environment, and its PATH
 [contained]
@@ -327,7 +182,7 @@ path = "/usr/local/bin:/usr/bin:/bin"
 
 [[baseline]]
 profile = "agent"
-digest = "sha256:0501f564ab3373d26c3685fd1971607f475e447fbbd9d0cf88fb5c427b79b6e9"
+digest = "sha256:67d19b3b1f78bed84fc72e40b0716d40168436359594e057c18037979eca3428"
 snapshot = '''
 {
   "environment": {
@@ -348,7 +203,7 @@ snapshot = '''
   },
   "filesystem": {
     "deny_read": [],
-    "protected_coverage": "existing_and_root",
+    "protected_coverage": "root_only",
     "protected_segments": [
       ".git/config",
       ".git/hooks"
@@ -431,7 +286,7 @@ snapshot = '''
   },
   "observation": {
     "evidence": "strict",
-    "mode": "on"
+    "mode": "off"
   },
   "platform": "linux",
   "profile": "agent",
@@ -449,7 +304,7 @@ snapshot = '''
 
 [[baseline]]
 profile = "tool"
-digest = "sha256:ac0a6e3c36ce7a57a4e77f0780688eeb9b3cb4f0a4b84e03aa99cd60a0a1e2c0"
+digest = "sha256:80697fb1acf207f88d53670d7a6089c6ebd0504cc30bd00ccd160254748580ba"
 snapshot = '''
 {
   "environment": {
@@ -470,7 +325,7 @@ snapshot = '''
   },
   "filesystem": {
     "deny_read": [],
-    "protected_coverage": "existing_and_root",
+    "protected_coverage": "root_only",
     "protected_segments": [
       ".git",
       ".ukai"
@@ -549,7 +404,7 @@ snapshot = '''
   },
   "observation": {
     "evidence": "strict",
-    "mode": "on"
+    "mode": "off"
   },
   "platform": "linux",
   "profile": "tool",
@@ -567,7 +422,7 @@ snapshot = '''
 
 [[baseline]]
 profile = "build"
-digest = "sha256:700dfc301d59042b3deb10142224bc3f2a445b0bc744eca285896d6ad67111d7"
+digest = "sha256:e61093a86ed94c4373958590e2a75b010ac21537d3218ad361075193d5931db6"
 snapshot = '''
 {
   "environment": {
@@ -660,7 +515,7 @@ snapshot = '''
   },
   "observation": {
     "evidence": "strict",
-    "mode": "on"
+    "mode": "off"
   },
   "platform": "linux",
   "profile": "build",
@@ -678,7 +533,7 @@ snapshot = '''
 
 [[baseline]]
 profile = "none"
-digest = "sha256:81deaa1bc815cc4a5fd1f342aeb80e1107f9e3e735fc894c75bb98a7659e7c23"
+digest = "sha256:9a7d052bb4bc088405831055721371295433b687ce75a6136e90e6ed16065e12"
 snapshot = '''
 {
   "environment": {
@@ -710,7 +565,7 @@ snapshot = '''
   },
   "observation": {
     "evidence": "strict",
-    "mode": "on"
+    "mode": "off"
   },
   "platform": "linux",
   "profile": "none",
@@ -1172,13 +1027,6 @@ sections = '''
     "ukai-fixture": {
       "workspace": true
     }
-  },
-  "target": {
-    "cfg(target_os = \"macos\")": {
-      "build-dependencies": {
-        "cc": "1"
-      }
-    }
   }
 }
 '''
@@ -1347,12 +1195,12 @@ sha256 = "fa0ef7a7304567e7d91feb13492035cdedc8448f4d225e42e983d13dc71ab57e"
 file = "jail-receipt.schema.json"
 id = "urn:ukai:schema:jail-receipt:1"
 identifier = "ukai.jail.receipt/1"
-sha256 = "5f1073b90c214ee9948585f65bbf6900c69917d9d8b3ef4be8ecbae21343474d"
+sha256 = "689c6da3bf45eac878c951daf09375c55f5914cc0128f7ed49a0ee5bc3784b43"
 [[frozen_schemas.entry]]
 file = "policy-snapshot.schema.json"
 id = "urn:ukai:schema:jail-policy-snapshot:1"
 identifier = "ukai.jail.policy-snapshot/1"
-sha256 = "28abf80ad6abc0900b0c561ec2e2d81bee43118790aa31da51f425c38d493d4a"
+sha256 = "00067219678e22947d3145fb1fdc4771330f61bf6980f5e9d828e7e14761daae"
 [[frozen_schemas.entry]]
 file = "jail-gate.schema.json"
 id = "urn:ukai:schema:jail-gate:1"
@@ -1367,7 +1215,7 @@ sha256 = "3258c99bd153e3b53697a4915fbed9f63414aa4aca172f4969931b46c5c025c7"
 file = "jail-doctor.schema.json"
 id = "urn:ukai:schema:jail-doctor:1"
 identifier = "ukai.jail.doctor/1"
-sha256 = "4821401b8e529434e0c1d12e07e70e0b01790ac5d09009fd05b78dac742544b0"
+sha256 = "f404d3967b456f472c6dca292ccaa991c1d197a1e8163cf2cf41537c38de09cd"
 [[frozen_schemas.entry]]
 file = "jail-summary.schema.json"
 id = "urn:ukai:schema:jail-summary:1"
@@ -1379,126 +1227,6 @@ id = "urn:ukai:schema:learned-policy:1"
 identifier = "ukai.jail.learned-policy/1"
 sha256 = "e9004dad9c5aeb9d6abfa088dbd092a5d112af64cff76c95f5d7a77da8dc45b7"
 
-# --- the tested run (cargo xtask freeze --doctor); everything above is the tree ---
-[tested]
-debug_assertions = false
-dirty = false
-inputs = "sha256:0da6ea53bcb2f25c2094adf95ddc5e13ace97c688222b881d17e8cbbd1404c92"
-opt_level = "3"
-platform_arch = "x86_64"
-platform_kernel = "Linux 7.0.0-31-generic"
-platform_os = "linux"
-ready = true
-revision = "d3c380d2f5074bce5f8f3f25eb11d60d96fd8b2a"
-rustc = "rustc 1.98.1 (48a229cea 2026-09-01)"
-target = "x86_64-unknown-linux-gnu"
-ukai_jail_sha256 = "822370b6115f7ad9a4ce5f2814db3ba11caa08ddd6ea5ffe45c19077a0a029ef"
-unknown = ["supervisor_scope.reason", "supervisor_scope.reason_code", "supervisor_scope.unit"]
-verification = ["inputs_match_tree", "revision_is_ancestor_of_head", "inputs_match_revision", "frozen_inputs_unchanged_since_revision"]
-
-[tested.backend]
-path = "/usr/bin/bwrap"
-sha256 = "523da3e7399044be5163aee6f57a77a6bef7454376e28f0a0627920bae1b76b6"
-version = "bubblewrap 0.11.1"
-
-[tested.host]
-apparmor_enabled = true
-cpus_online = 4
-distribution = "Ubuntu 26.04.1 LTS"
-kernel_release = "7.0.0-31-generic"
-kernel_version = "#31-Ubuntu SMP PREEMPT_DYNAMIC Sat Aug  1 04:26:38 UTC 2026"
-linger = true
-operator_identity = "unprivileged"
-privileged_groups = []
-systemd_version = "systemd 259 (259.5-0ubuntu3.4)"
-virtualization = "kvm"
-
-[tested.host.apparmor_userns_restriction]
-local_files = ["README"]
-profile_files = ["bwrap-userns-restrict", "glycin.bwrap", "lxc-usernsexec", "unprivileged_userns"]
-state = "on"
-unpackaged_files = []
-
-[tested.host.cgroup]
-controllers = ["cpu", "memory", "pids"]
-delegated_root = "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service"
-root_controllers = ["cpuset", "cpu", "io", "memory", "hugetlb", "pids", "rdma", "misc", "dmem"]
-subtree_control = ["cpu", "memory", "pids"]
-
-[tested.host.memory]
-mem_total_kib = 3905584
-swap_total_kib = 8388604
-
-[tested.host.sysctls]
-"kernel.apparmor_restrict_unprivileged_userns" = "1"
-"kernel.io_uring_disabled" = "0"
-"kernel.perf_event_paranoid" = "4"
-"kernel.unprivileged_bpf_disabled" = "2"
-"kernel.yama.ptrace_scope" = "1"
-"user.max_user_namespaces" = "11829"
-
-[tested.supervisor_scope]
-cgroup = "/user.slice/user-1001.slice/user@1001.service/app.slice/run-p1615724-i39353868.scope"
-state = "already_delegated"
-
-# --- the tested aarch64 run (cargo xtask freeze --doctor) ---
-[tested_aarch64]
-debug_assertions = false
-dirty = false
-inputs = "sha256:0da6ea53bcb2f25c2094adf95ddc5e13ace97c688222b881d17e8cbbd1404c92"
-opt_level = "3"
-platform_arch = "aarch64"
-platform_kernel = "Linux 7.0.0-43-generic"
-platform_os = "linux"
-ready = true
-revision = "d3c380d2f5074bce5f8f3f25eb11d60d96fd8b2a"
-rustc = "rustc 1.98.1 (48a229cea 2026-09-01)"
-target = "aarch64-unknown-linux-gnu"
-ukai_jail_sha256 = "e68781714a0019482ecfe2215915cfd66e85320b63b4dc7fa1b0aa8a2cc1684e"
-unknown = ["supervisor_scope.reason", "supervisor_scope.reason_code", "supervisor_scope.unit"]
-verification = ["inputs_match_tree", "revision_is_ancestor_of_head", "inputs_match_revision", "frozen_inputs_unchanged_since_revision"]
-
-[tested_aarch64.backend]
-path = "/usr/bin/bwrap"
-sha256 = "cf5b710ff9c799104c10c011266952441910479fefd4e660cba45bb9fc5a716f"
-version = "bubblewrap 0.11.1"
-
-[tested_aarch64.host]
-apparmor_enabled = true
-cpus_online = 4
-distribution = "Ubuntu 26.04.1 LTS"
-kernel_release = "7.0.0-43-generic"
-kernel_version = "#43-Ubuntu SMP PREEMPT_DYNAMIC Fri Oct 23 13:33:03 UTC 2026"
-linger = true
-operator_identity = "unprivileged"
-privileged_groups = []
-systemd_version = "systemd 259 (259.9-0ubuntu0.1)"
-virtualization = "qemu"
-
-[tested_aarch64.host.apparmor_userns_restriction]
-local_files = ["README"]
-profile_files = ["bwrap-userns-restrict", "glycin.bwrap", "lxc-usernsexec", "unprivileged_userns"]
-state = "on"
-unpackaged_files = []
-
-[tested_aarch64.host.cgroup]
-controllers = ["cpuset", "cpu", "io", "memory", "pids"]
-delegated_root = "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service"
-root_controllers = ["cpuset", "cpu", "io", "memory", "hugetlb", "pids", "rdma", "misc", "dmem"]
-subtree_control = ["cpu", "memory", "pids"]
-
-[tested_aarch64.host.memory]
-mem_total_kib = 6039768
-swap_total_kib = 4194300
-
-[tested_aarch64.host.sysctls]
-"kernel.apparmor_restrict_unprivileged_userns" = "1"
-"kernel.io_uring_disabled" = "0"
-"kernel.perf_event_paranoid" = "4"
-"kernel.unprivileged_bpf_disabled" = "2"
-"kernel.yama.ptrace_scope" = "1"
-"user.max_user_namespaces" = "21089"
-
-[tested_aarch64.supervisor_scope]
-cgroup = "/user.slice/user-1001.slice/user@1001.service/app.slice/run-p369744-i369809.scope"
-state = "already_delegated"
+# No tested run is recorded: `cargo xtask freeze --doctor <run>/doctor.json`
+# records the milestone conformance run, and `cargo xtask freeze --check`
+# fails until it is.

@@ -1201,7 +1201,7 @@ fn command_line_layer(ctx: &Context, args: &PolicyArgs) -> Result<Option<Layer>,
         deny_read: args.deny_read.iter().map(|path| os_bytes(path)).collect(),
         network_allow: args.allow_host.clone(),
         limits: config::ceilings_from_cli(&args.limit)?,
-        observe: args.observe.map(Into::into),
+        observe: args.effective_observe(),
         evidence: args.evidence.map(Into::into),
         ..PolicyDelta::default()
     };
@@ -1311,27 +1311,45 @@ fn apply_command_rules(
     profile: ProfileName,
 ) -> Result<(), JailError> {
     rules.compile().map_err(|e| usage("jail.commands", e))?;
-    if resolved.snapshot.platform != crate::records::Os::Linux
-        || profile == ProfileName::None
-        || resolved.snapshot.observation.mode != crate::records::ObserveMode::On
-    {
+    if resolved.snapshot.platform != crate::records::Os::Linux || profile == ProfileName::None {
         return Err(usage(
             "jail.commands",
-            "command rules require contained Linux execution with --observe on",
+            "command rules require contained Linux execution with --trace or --observe on",
         ));
     }
+    let explicitly_disabled = resolved.snapshot.observation.mode
+        == crate::records::ObserveMode::Off
+        && resolved
+            .provenance
+            .iter()
+            .any(|entry| entry.key.ends_with("observation.mode"));
+    if explicitly_disabled {
+        return Err(usage(
+            "jail.commands",
+            "command rules require contained Linux execution with --trace or --observe on",
+        ));
+    }
+    let needs_trace = resolved.snapshot.observation.mode != crate::records::ObserveMode::On;
     let rules = rules.clone();
-    resolved.amend(
-        vec![policy::ProvenanceEntry {
+    let mut why = vec![policy::ProvenanceEntry {
+        origin: LayerOrigin::OperatorConfig("config.toml".to_owned()).label(),
+        key: "jail.commands".to_owned(),
+        detail: None,
+    }];
+    if needs_trace {
+        why.push(policy::ProvenanceEntry {
             origin: LayerOrigin::OperatorConfig("config.toml".to_owned()).label(),
-            key: "jail.commands".to_owned(),
-            detail: None,
-        }],
-        |snapshot| {
-            snapshot.commands = rules;
-            Ok(())
-        },
-    )
+            key: "observation.mode".to_owned(),
+            detail: Some("enabled for [jail.commands]".to_owned()),
+        });
+    }
+    resolved.amend(why, |snapshot| {
+        if needs_trace {
+            snapshot.observation.mode = crate::records::ObserveMode::On;
+        }
+        snapshot.commands = rules;
+        Ok(())
+    })
 }
 
 /// `learn`: the observer also captures read-only opens for the proposal.
@@ -1346,20 +1364,35 @@ fn enable_learning(resolved: &mut Resolved, profile: ProfileName) -> Result<(), 
             "learning requires a contained Linux run with the real observer",
         ));
     }
-    if resolved.snapshot.observation.mode != crate::records::ObserveMode::On {
+    let explicitly_disabled = resolved.snapshot.observation.mode
+        == crate::records::ObserveMode::Off
+        && resolved
+            .provenance
+            .iter()
+            .any(|entry| entry.key.ends_with("observation.mode"));
+    if explicitly_disabled {
         return Err(usage("learn", "learning requires observation on"));
     }
-    resolved.amend(
-        vec![policy::ProvenanceEntry {
+    let needs_trace = resolved.snapshot.observation.mode != crate::records::ObserveMode::On;
+    let mut why = vec![policy::ProvenanceEntry {
+        origin: LayerOrigin::CommandLine.label(),
+        key: "observation.learning".to_owned(),
+        detail: Some("learn".to_owned()),
+    }];
+    if needs_trace {
+        why.push(policy::ProvenanceEntry {
             origin: LayerOrigin::CommandLine.label(),
-            key: "observation.learning".to_owned(),
-            detail: Some("learn".to_owned()),
-        }],
-        |snapshot| {
-            snapshot.observation.learning = true;
-            Ok(())
-        },
-    )
+            key: "observation.mode".to_owned(),
+            detail: Some("enabled for learn".to_owned()),
+        });
+    }
+    resolved.amend(why, |snapshot| {
+        if needs_trace {
+            snapshot.observation.mode = crate::records::ObserveMode::On;
+        }
+        snapshot.observation.learning = true;
+        Ok(())
+    })
 }
 
 /// §12 "A launch profile path inside any child-writable grant refuses", and

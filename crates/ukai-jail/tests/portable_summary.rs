@@ -724,11 +724,11 @@ fn k45_observation_off() {
         &fixture.summary(),
         &[
             "settled · exited 0 · 1m03s exec→settled · survivors: none (verified)",
-            "workspace: not observed (--observe off)",
+            "workspace: not observed (pass --trace)",
             "network: allowed api.example.test:443 (1)",
             "credentials fixture.auth: copy_rw, staged (readable by the agent); \
              fixture.config: bind_ro, staged (readable by the agent)",
-            "evidence: observation off: exec, file and connect classes not observed",
+            "evidence: chokepoint mode: proxy and limits enforced; pass --trace for exec, file and connect classes",
             "limits: not applied: pids (512)",
         ],
     );

@@ -251,6 +251,10 @@ fn is_root_cwd(cwd: &NativeString) -> bool {
 pub enum ProtectedCoverage {
     /// No protected-segment coverage is required.
     None,
+    /// O(1) root-level protected segments and literals on each writable root
+    /// (does not walk nested directories, avoiding the 100k-entry limit on
+    /// large repositories).
+    RootOnly,
     /// Segments existing at launch plus the workspace's own root literals.
     ExistingAndRoot,
     /// Any protected segment created at any depth during the run.
@@ -259,8 +263,9 @@ pub enum ProtectedCoverage {
 
 impl ProtectedCoverage {
     /// Every coverage, weakest first.
-    pub const ALL: [ProtectedCoverage; 3] = [
+    pub const ALL: [ProtectedCoverage; 4] = [
         ProtectedCoverage::None,
+        ProtectedCoverage::RootOnly,
         ProtectedCoverage::ExistingAndRoot,
         ProtectedCoverage::AllDescendants,
     ];
@@ -271,6 +276,7 @@ impl ProtectedCoverage {
     pub fn as_str(self) -> &'static str {
         match self {
             ProtectedCoverage::None => "none",
+            ProtectedCoverage::RootOnly => "root_only",
             ProtectedCoverage::ExistingAndRoot => "existing_and_root",
             ProtectedCoverage::AllDescendants => "all_descendants",
         }
@@ -1965,33 +1971,14 @@ impl<'a> LayerStep<'a> {
             let key = format!("{}observation.mode", self.prefix);
             if self.narrowing
                 && mode == ObserveMode::Off
-                && self.base.observation.mode == ObserveMode::On
+                && (self.base.observation.mode == ObserveMode::On
+                    || resolution.authority.observation.mode == ObserveMode::On)
             {
                 return Err(refuse(
                     ErrorCode::PolicyWidening,
                     &key,
                     format!("{} disables observation", label()),
                 ));
-            }
-            // The baseline and explicit-on gate share the J17 implementation
-            // switch. SDK and entitlement are probed at execution, not guessed
-            // during policy resolution (jail-macos.md §5).
-            if self.inputs.platform == Os::Macos
-                && !crate::profiles::J17_OBSERVE
-                && mode == ObserveMode::On
-                && self.base.observation.mode == ObserveMode::Off
-            {
-                return Err(JailError::new(
-                    ErrorCode::UnsupportedPlatform,
-                    ErrorStage::Resolving,
-                    Remediation::Unsupported,
-                    format!(
-                        "{} enables observation, which macOS native custody does not support \
-                         until J17 (jail-macos.md §4.10)",
-                        label()
-                    ),
-                )
-                .with_key_path(key));
             }
             resolution.authority.observation.mode = mode;
             resolution.set_by(self.layer, key, None);

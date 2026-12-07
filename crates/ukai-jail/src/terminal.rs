@@ -15,10 +15,8 @@
 //! with `SIGTTOU` blocked on the calling thread only, so the mask the target
 //! inherits never carries it (§3.3 step 4).
 //!
-//! On macOS the mode is J14's option (b), the pty relay (jail-macos.md
-//! §4.11): [`decide`] picks the mode, and
-//! [`platform::macos::relay`](crate::platform::macos::relay) owns the relay
-//! itself.
+//! On macOS native execution is retired; interactive execution runs through
+//! the warm Linux microVM (`--vm`).
 
 use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicBool, Ordering};

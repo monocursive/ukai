@@ -1,46 +1,56 @@
-# EXPERIMENTAL launch profile for OpenCode (jail-v1 §12, north star §4.5),
-# except for the runs recorded in jail-v1 agent-compatibility.md (row A01).
+# EXPERIMENTAL launch profile for OpenCode (jail-v1 §12, docs/ARCHITECTURE.md).
 #
-# Embedded starter data, selected with `--launch opencode`. An operator file
-# at `<config-dir>/launch/opencode.toml` (mode 0600) overrides it. Review
-# its grants against the installation. Compatibility remains experimental
-# except for the exact builds recorded in agent-compatibility.md.
+# Embedded Tier-1 profile, selected by `ukai-jail opencode …` or
+# `--launch opencode`. An operator file at `<config-dir>/launch/opencode.toml`
+# (mode 0600) overrides it.
 #
-# Measured with OpenCode 1.18.32 on the reference host (jail-v1
-# agent-compatibility.md, row A01): OpenCode keeps its config, data, cache and
-# state under the XDG directories and HOME, all of which point into vendor
-# state here, so nothing it writes outlives the attempt. It reaches
-# `opencode.ai` (the OpenCode Zen model API), `models.opencode.ai` (its model
-# catalog) and `registry.npmjs.org` (packages it installs at run time).
+# Store a provider API key once per host (first present wins):
 #
-# Run it with the OpenCode install granted read-only and a git repository as
-# the workspace (OpenCode looks for `.opencode` directories from the working
-# directory up to the repository root):
+#   ukai-jail credential set anthropic   # or `ukai-jail credential set openai`
 #
-#   ukai-jail run --launch opencode --ro ~/.opencode/bin -- \
-#     ~/.opencode/bin/opencode run "…"
+# Then run from inside any git repository:
 #
-# With no credential OpenCode uses OpenCode Zen's free models. For another
-# provider, run `opencode auth login` outside the jail, uncomment the
-# credential below, and add that provider's API host to `network.allow`
-# (measured: Z.AI Coding Plan uses `api.z.ai`). A first run without the host
-# names it: the proxy records the denied destination.
+#   ukai-jail opencode run "…"
+#
+# The child sees only a placeholder under `ANTHROPIC_API_KEY` or
+# `OPENAI_API_KEY`; Ukai's proxy substitutes the real value only for the
+# matching provider origin and only on connections from the resolved `opencode`
+# executable. Persistent config/session history is kept per repository under
+# Ukai's private state directory; `data/opencode/auth.json` is discarded unread
+# at release.
 
 name = "opencode"
 jail = "agent"
 home_is_state = true
+state = "persistent"
 state_subdirs = ["config/opencode", "data/opencode", "cache/opencode", "state/opencode"]
+state_discard = ["data/opencode/auth.json"]
+credentials_one_of = ["anthropic", "openai"]
 
 [environment]
+OPENCODE_DISABLE_AUTOUPDATE = "true"
 XDG_CONFIG_HOME = { state = "config" }
 XDG_DATA_HOME = { state = "data" }
 XDG_CACHE_HOME = { state = "cache" }
 XDG_STATE_HOME = { state = "state" }
 
-# [credentials.auth]
-# source = "~/.local/share/opencode/auth.json"
-# dest = "data/opencode/auth.json"
-# mode = "copy_rw"
+[credentials.anthropic]
+mode = "vault"
+source = "@config/credentials/anthropic"
+env = "ANTHROPIC_API_KEY"
+hosts = ["https://api.anthropic.com"]
+header = { name = "x-api-key" }
+binaries = ["@program"]
+hint = "store an Anthropic API key: `ukai-jail credential set anthropic`"
+
+[credentials.openai]
+mode = "vault"
+source = "@config/credentials/openai"
+env = "OPENAI_API_KEY"
+hosts = ["https://api.openai.com"]
+header = { name = "authorization", prefix = "Bearer " }
+binaries = ["@program"]
+hint = "store an OpenAI API key: `ukai-jail credential set openai`"
 
 [network]
-allow = ["opencode.ai", "models.opencode.ai", "registry.npmjs.org"]
+allow = ["api.anthropic.com", "api.openai.com", "opencode.ai", "models.opencode.ai"]

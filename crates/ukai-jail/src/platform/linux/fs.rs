@@ -335,6 +335,205 @@ pub fn scan_pinned(
     }
 }
 
+/// O(1) root-only scan of the pinned directory: checks only the root's own
+/// direct protected paths (`names`, e.g. `.git`, `.ukai`, `.git/hooks`,
+/// `.git/config`) without enumerating the repository tree. Avoids the
+/// 100,000-entry walk limit on large repositories while keeping no-follow
+/// symlink checks and directory-stamp verification.
+///
+/// # Errors
+/// [`ScanError`] if the root or an intermediate protected directory is
+/// unreadable or changes across retry.
+pub fn scan_pinned_root_only(
+    root: &PinnedPath,
+    names: &[&str],
+) -> Result<ProtectedScan, ScanError> {
+    let mut retried = false;
+    loop {
+        let dir = root.open_directory().map_err(|error| ScanError::BadRoot {
+            path: root.path.clone(),
+            errno: errno_of(&error),
+        })?;
+        let scan = scan_root_only(&root.path, &dir, names)?;
+        let changed = scan.directories.iter().find_map(|directory| {
+            directory
+                .verify()
+                .err()
+                .map(|error| (directory.path.clone(), error.to_string()))
+        });
+        match changed {
+            None => return Ok(scan),
+            Some((path, detail)) if retried => return Err(ScanError::Changed { path, detail }),
+            Some(_) => retried = true,
+        }
+    }
+}
+
+fn scan_root_only(root: &Path, root_dir: &Dir, names: &[&str]) -> Result<ProtectedScan, ScanError> {
+    let root_stamp =
+        DirectoryStamp::read(root, root_dir.as_fd()).map_err(|e| ScanError::Unreadable {
+            path: root.to_owned(),
+            errno: errno_of(&e),
+        })?;
+    let mut directories = vec![root_stamp];
+    let mut stamped_paths = std::collections::BTreeSet::from([root.to_owned()]);
+    let mut segments = Vec::new();
+    let mut segment_paths = std::collections::BTreeSet::new();
+    let mut skipped_symlinks = Vec::new();
+    let mut skipped_set = std::collections::BTreeSet::new();
+    let mut root_found: Vec<(String, RootLiteralState)> = Vec::new();
+    let mut entries_seen = 0usize;
+    let mut max_depth_seen = 1usize;
+    let root_bytes = root.as_os_str().as_bytes();
+
+    for raw in names {
+        let parts: Vec<&str> = raw.split('/').collect();
+        if parts.is_empty() || parts.iter().any(|p| p.is_empty()) {
+            continue;
+        }
+        // Check `raw` directly under `root`, and when `root` itself ends with
+        // a leading component prefix of `raw` (for example `--rw repo/.git`
+        // with `.git/hooks`), check the remaining suffix directly under `root`.
+        let mut candidates: Vec<(&[&str], bool)> = vec![(&parts, parts.len() == 1)];
+        for split in 1..parts.len() {
+            let prefix = parts[..split].join("/");
+            if ends_with_components(root_bytes, prefix.as_bytes()) {
+                candidates.push((&parts[split..], false));
+            }
+        }
+
+        for (candidate, record_root_literal) in candidates {
+            max_depth_seen = max_depth_seen.max(candidate.len());
+            let mut current_dir: Option<Dir> = None;
+            let mut current_path = root.to_owned();
+            let mut aborted = false;
+            for part in &candidate[..candidate.len() - 1] {
+                let parent = current_dir.as_ref().unwrap_or(root_dir);
+                let component = Name::new(part.as_bytes()).map_err(|e| ScanError::Unreadable {
+                    path: current_path.join(part),
+                    errno: errno_of(&e),
+                })?;
+                entries_seen += 1;
+                let next_path = current_path.join(part);
+                match parent.stat_at(&component) {
+                    Ok(stat) if stat.kind == Kind::Directory => {
+                        let opened = parent.open_walk_at(&component, Some(&stat)).map_err(|e| {
+                            ScanError::Unreadable {
+                                path: next_path.clone(),
+                                errno: errno_of(&e),
+                            }
+                        })?;
+                        if stamped_paths.insert(next_path.clone()) {
+                            let stamp =
+                                DirectoryStamp::read(&next_path, opened.as_fd()).map_err(|e| {
+                                    ScanError::Unreadable {
+                                        path: next_path.clone(),
+                                        errno: errno_of(&e),
+                                    }
+                                })?;
+                            directories.push(stamp);
+                        }
+                        current_dir = Some(opened);
+                        current_path = next_path;
+                    }
+                    Ok(stat) if stat.kind == Kind::Symlink => {
+                        if skipped_set.insert(next_path.clone()) {
+                            skipped_symlinks.push(next_path);
+                        }
+                        aborted = true;
+                        break;
+                    }
+                    Ok(_) => {
+                        // For example a file-form `.git` worktree gitlink.
+                        aborted = true;
+                        break;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        aborted = true;
+                        break;
+                    }
+                    Err(error) => {
+                        return Err(ScanError::Unreadable {
+                            path: next_path,
+                            errno: errno_of(&error),
+                        });
+                    }
+                }
+            }
+            if aborted {
+                continue;
+            }
+            let leaf = candidate[candidate.len() - 1];
+            let parent = current_dir.as_ref().unwrap_or(root_dir);
+            let component = Name::new(leaf.as_bytes()).map_err(|e| ScanError::Unreadable {
+                path: current_path.join(leaf),
+                errno: errno_of(&e),
+            })?;
+            entries_seen += 1;
+            let leaf_path = current_path.join(leaf);
+            match parent.stat_at(&component) {
+                Ok(stat) => match stat.kind {
+                    Kind::Symlink => {
+                        if skipped_set.insert(leaf_path.clone()) {
+                            skipped_symlinks.push(leaf_path);
+                        }
+                        if record_root_literal {
+                            root_found.push(((*raw).to_owned(), RootLiteralState::Symlink));
+                        }
+                    }
+                    other => {
+                        let kind = match other {
+                            Kind::Directory => SegmentKind::Directory,
+                            Kind::Regular => SegmentKind::File,
+                            _ => SegmentKind::Other,
+                        };
+                        if segment_paths.insert(leaf_path.clone()) {
+                            segments.push(ProtectedSegment {
+                                path: leaf_path,
+                                kind,
+                                dev: stat.dev,
+                                ino: stat.ino,
+                            });
+                        }
+                        if record_root_literal {
+                            root_found.push(((*raw).to_owned(), RootLiteralState::Present(kind)));
+                        }
+                    }
+                },
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(ScanError::Unreadable {
+                        path: leaf_path,
+                        errno: errno_of(&error),
+                    });
+                }
+            }
+        }
+    }
+
+    let root_literals = names
+        .iter()
+        .filter(|name| !name.contains('/'))
+        .map(|name| {
+            let state = root_found
+                .iter()
+                .find(|(found, _)| found == name)
+                .map_or(RootLiteralState::Absent, |(_, s)| *s);
+            ((*name).to_owned(), state)
+        })
+        .collect();
+
+    Ok(ProtectedScan {
+        directories,
+        root: root.to_owned(),
+        segments,
+        skipped_symlinks,
+        root_literals,
+        entries_seen,
+        max_depth_seen,
+    })
+}
+
 fn scan_directory(
     root: &Path,
     root_dir: &Dir,
@@ -1324,5 +1523,64 @@ mod tests {
             PinnedPath::open(&parent.join("leaf")).map_err(|e| e.raw_os_error()),
             Err(Some(libc::ELOOP))
         ));
+    }
+
+    /// O(1) `root_only` coverage checks only the configured protected paths
+    /// directly under the writable root (plus symlink ancestors) without
+    /// walking deeply nested subdirectories.
+    #[test]
+    fn root_only_protects_root_segments_and_skips_nested_trees() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path();
+        git_directory(root, ".git");
+        // Nested repo and deeply nested directory tree must not be walked.
+        git_directory(root, "sub/.git");
+        mkdir(root, "deep/a/b/c");
+        file(root, "deep/a/b/c/file");
+        let pin = PinnedPath::open(root).unwrap();
+        let names = [".git/hooks", ".git/config"];
+        let scan = super::scan_pinned_root_only(&pin, &names).unwrap();
+        let relative = |path: &Path| path.strip_prefix(root).unwrap().display().to_string();
+        let mut segments: Vec<String> = scan
+            .segments
+            .iter()
+            .map(|segment| format!("{} {:?}", relative(&segment.path), segment.kind))
+            .collect();
+        segments.sort();
+        assert_eq!(segments, [".git/config File", ".git/hooks Directory"]);
+        assert!(scan.skipped_symlinks.is_empty());
+
+        // A symlink at `.git` hides `.git/hooks` and `.git/config` and is caught.
+        let link_base = tempfile::tempdir().unwrap();
+        let link_root = link_base.path();
+        let outside = tempfile::tempdir().unwrap();
+        git_directory(outside.path(), "real-git");
+        std::os::unix::fs::symlink(outside.path().join("real-git"), link_root.join(".git"))
+            .unwrap();
+        let link_pin = PinnedPath::open(link_root).unwrap();
+        let link_scan = super::scan_pinned_root_only(&link_pin, &names).unwrap();
+        assert!(link_scan.segments.is_empty());
+        assert_eq!(link_scan.skipped_symlinks, [link_root.join(".git")]);
+
+        // A writable root that is itself a `.git` directory (e.g. `--rw repo/.git`)
+        // still protects `config` and `hooks` directly under it.
+        let git_base = tempfile::tempdir().unwrap();
+        git_directory(git_base.path(), "main/.git");
+        let git_root = git_base.path().join("main/.git");
+        let git_pin = PinnedPath::open(&git_root).unwrap();
+        let git_scan = super::scan_pinned_root_only(&git_pin, &names).unwrap();
+        let mut git_segments: Vec<String> = git_scan
+            .segments
+            .iter()
+            .map(|segment| {
+                format!(
+                    "{} {:?}",
+                    segment.path.strip_prefix(&git_root).unwrap().display(),
+                    segment.kind
+                )
+            })
+            .collect();
+        git_segments.sort();
+        assert_eq!(git_segments, ["config File", "hooks Directory"]);
     }
 }

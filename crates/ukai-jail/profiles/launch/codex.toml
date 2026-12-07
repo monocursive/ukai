@@ -1,31 +1,39 @@
-# EXPERIMENTAL launch profile (jail-v1 §12, north star §4.5).
+# EXPERIMENTAL launch profile for Codex (jail-v1 §12, docs/ARCHITECTURE.md).
 #
-# Embedded starter data, selected with `--launch codex`. An operator file
-# at `<config-dir>/launch/codex.toml` (mode 0600) overrides it. Review
-# its grants against the installation. Compatibility remains experimental
-# except for the exact builds recorded in agent-compatibility.md.
+# Embedded Tier-1 profile, selected by `ukai-jail codex …` or `--launch codex`.
+# An operator file at `<config-dir>/launch/codex.toml` (mode 0600) overrides it.
 #
-# Sources are the north star's initial paths: the node's `~/.codex`. `copy_rw`
-# can rotate a refresh token the node's own file then lacks; `bind_ro` is the
-# alternative, and refresh then fails inside the attempt.
+# Store an OpenAI API key once per host:
+#
+#   ukai-jail credential set openai
+#
+# Then run from inside any git repository:
+#
+#   ukai-jail codex
+#
+# The child holds only a placeholder in `OPENAI_API_KEY`; Ukai's outside proxy
+# substitutes the real value in `Authorization: Bearer …` only for
+# `https://api.openai.com` and only on connections from the resolved `codex`
+# executable. Nothing from `~/.codex` is staged; session state is kept per
+# repository under Ukai's private state directory and any `auth.json` written
+# inside the session is discarded unread at release.
 
 name = "codex"
 jail = "agent"
 state_var = "CODEX_HOME"
 home_is_state = true
+state = "persistent"
+state_discard = ["auth.json"]
+credentials_one_of = ["openai"]
 
-# [credentials.auth]
-# source = "~/.codex/auth.json"
-# dest = "auth.json"
-# mode = "copy_rw"
+[credentials.openai]
+mode = "vault"
+source = "@config/credentials/openai"
+env = "OPENAI_API_KEY"
+hosts = ["https://api.openai.com"]
+header = { name = "authorization", prefix = "Bearer " }
+binaries = ["@program"]
+hint = "store an OpenAI API key: `ukai-jail credential set openai`"
 
-# [credentials.config]
-# source = "~/.codex/config.toml"
-# dest = "config.toml"
-# mode = "bind_ro"
-
-# Hosts without a port are TLS-only (port 443; plaintext HTTP needs an
-# explicit port). `*.openai.com` covers `api.openai.com` and every other name
-# beneath `openai.com`, never `openai.com` itself.
 [network]
-allow = ["*.openai.com"]
+allow = ["api.openai.com"]

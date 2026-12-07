@@ -305,42 +305,12 @@ impl<'a> Attempt<'a> {
         // A failed policy.json write is a refusal like every other failure
         // before exec.
         write_policy_file(&self.attempt_dir, &self.plan)?;
-        // Native macOS is deliberately gated before mechanism probes and
-        // staging. The VM tier keeps its independent preparation path.
-        #[cfg(target_os = "macos")]
-        if self.ctx.platform.identity().os == crate::records::Os::Macos && !self.args.requests_vm()
-        {
-            crate::platform::macos::require_native_enabled()?;
-        }
         // Step 2: probe the selected mechanisms.
         self.checkpoint(ErrorStage::Probing)?;
         let capabilities = self.ctx.platform.probe(&request);
         let requirements = &self.plan.resolved.requirements;
-        #[cfg(target_os = "macos")]
-        let native_requirements;
-        #[cfg(target_os = "macos")]
-        let requirements = if self.ctx.platform.identity().os == crate::records::Os::Macos
-            && !self.args.requests_vm()
-        {
-            // The probe is informative. The native boundary must attempt the
-            // actual attachment before release: strict refuses its failure,
-            // best-effort records an unattached, degraded observer.
-            native_requirements = requirements
-                .iter()
-                .copied()
-                .filter(|r| *r != crate::capability::Requirement::ClosedSetObservation)
-                .collect::<Vec<_>>();
-            &native_requirements
-        } else {
-            requirements
-        };
         if let Some(error) = first_unsatisfied(requirements, &capabilities) {
             return Err(error);
-        }
-        #[cfg(target_os = "macos")]
-        if self.ctx.platform.identity().os == crate::records::Os::Macos && !self.args.requests_vm()
-        {
-            crate::platform::macos::boundary::require_supported_staging_request(&request)?;
         }
         // §8.1 step 2 and §12: register vendor state before creating it,
         // then stage credentials into it, before any boundary.

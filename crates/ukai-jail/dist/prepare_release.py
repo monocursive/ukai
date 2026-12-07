@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tarfile
 
-from coordinates import ELF_MACHINE as TARGETS, REPOSITORY, STABLE_HOST, UNSUPPORTED_CLAUSES, is_prerelease, jail_tag, release_scope, release_targets, stable_hosts
+from coordinates import ALL_LINUX_ELF_MACHINE, ELF_MACHINE as TARGETS, REPOSITORY, STABLE_HOST, UNSUPPORTED_CLAUSES, is_prerelease, jail_tag, release_scope, release_targets, stable_hosts
 from notices import checked, read_source
 from package import VERSION as RELEASE_VERSION
 from package import create_archive
@@ -24,7 +24,7 @@ def digest(path):
 
 def verify_build(version, revision, inputs, target):
     build = version['build']
-    if (target not in TARGETS or build['target'] != target or build['revision'] != revision
+    if (target not in ALL_LINUX_ELF_MACHINE or build['target'] != target or build['revision'] != revision
             or build['inputs'] != inputs or build['dirty'] is not False
             or build['opt_level'] != '3' or build['debug_assertions'] is not False
             or not build.get('rustc', '').startswith('rustc 1.98.1 ')):
@@ -33,7 +33,8 @@ def verify_build(version, revision, inputs, target):
 
 def verify_elf(binary_bytes, target):
     if (len(binary_bytes) < 20 or binary_bytes[:6] != b'\x7fELF\x02\x01'
-            or int.from_bytes(binary_bytes[18:20], 'little') != TARGETS[target]):
+            or target not in ALL_LINUX_ELF_MACHINE
+            or int.from_bytes(binary_bytes[18:20], 'little') != ALL_LINUX_ELF_MACHINE[target]):
         raise ValueError('binary ELF architecture does not match its target')
 
 

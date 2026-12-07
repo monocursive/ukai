@@ -1497,7 +1497,7 @@ fn every_element_outside_the_carry_set_refuses_with_its_field() {
         (
             "observation.mode",
             tool(),
-            Box::new(|s| s.observation.mode = crate::records::ObserveMode::Off),
+            Box::new(|s| s.observation.mode = crate::records::ObserveMode::On),
         ),
         (
             "observation.evidence",
@@ -1833,9 +1833,25 @@ fn only_the_live_phase_measurements_answer_available() {
             .find(|row| row.name == "tree_termination")
             .expect("every plan requires tree termination");
         assert!(tree.satisfies(), "measured on 2026-11-15: {tree:?}");
+        // The 2026-11-15 guest image was measured for `existing_and_root`
+        // before `root_only` became the Phase 1 default; every other default
+        // requirement passes probing, while `protected_coverage:root_only`
+        // honestly reports `vm:not-measured` until the guest image is rebuilt
+        // and re-measured in Phase 3.
         assert!(
-            rows.iter().all(Capability::satisfies),
-            "a default plan passes probing: {rows:?}"
+            rows.iter()
+                .filter(|row| row.name != "protected_coverage:root_only")
+                .all(Capability::satisfies),
+            "every requirement measured on 2026-11-15 passes probing: {rows:?}"
+        );
+        let root_only = rows
+            .iter()
+            .find(|row| row.name == "protected_coverage:root_only")
+            .expect("default plan requires protected_coverage:root_only");
+        assert!(!root_only.satisfies(), "{root_only:?}");
+        assert_eq!(
+            root_only.reason_code.as_deref(),
+            Some("vm:not-measured:protected_coverage:root_only")
         );
     }
     let plan = request(tool());
@@ -1866,14 +1882,22 @@ fn measured_guest_identity_is_required_before_any_capability_is_available() {
         request(required),
         request(agent_with_launch(VAULT_LAUNCH)),
     ];
+    let measured_ok = |rows: &[Capability]| {
+        rows.iter()
+            .any(|row| row.name != "protected_coverage:root_only" && row.satisfies())
+            && rows
+                .iter()
+                .filter(|row| row.name != "protected_coverage:root_only")
+                .all(Capability::satisfies)
+    };
     for plan in &plans {
         let platform = measured_platform();
-        assert!(platform.probe(plan).iter().all(Capability::satisfies));
+        assert!(measured_ok(&platform.probe(plan)));
         // Signing host helpers again changes their signatures, not guest bytes.
         let mut resigned = platform.clone();
         resigned.install.manifest.helper_sha256 = "a".repeat(64);
         resigned.install.manifest.custodian_sha256 = "b".repeat(64);
-        assert!(resigned.probe(plan).iter().all(Capability::satisfies));
+        assert!(measured_ok(&resigned.probe(plan)));
         for (disk, seed) in [(false, true), (true, false), (false, false)] {
             let mut other = platform.clone();
             if !disk {
@@ -1920,6 +1944,14 @@ fn second_measured_image_has_its_own_rows_and_mixed_images_have_none() {
     for snapshot in [tool(), agent(), agent_with_launch(VAULT_LAUNCH)] {
         let plan = request(snapshot);
         for row in measured.probe(&plan) {
+            if row.name == "protected_coverage:root_only" {
+                assert!(!row.satisfies(), "{row:?}");
+                assert_eq!(
+                    row.reason_code.as_deref(),
+                    Some("vm:not-measured:protected_coverage:root_only")
+                );
+                continue;
+            }
             assert!(row.satisfies(), "{row:?}");
             let proof = NATIVE_GUEST_MEASUREMENTS
                 .iter()
@@ -2040,7 +2072,18 @@ fn native_admission_requires_every_pin_before_source_staging() {
     };
     let program = request.guest_program.as_ref().unwrap();
     assert!(native_program_admitted(&platform.install.manifest, program));
-    assert!(platform.probe(&request).iter().all(Capability::satisfies));
+    let probed = platform.probe(&request);
+    assert!(
+        probed
+            .iter()
+            .filter(|row| row.name != "protected_coverage:root_only")
+            .all(Capability::satisfies),
+        "{probed:?}"
+    );
+    assert!(probed.iter().any(|row| {
+        row.name == "protected_coverage:root_only"
+            && row.reason_code.as_deref() == Some("vm:not-measured:protected_coverage:root_only")
+    }));
     for index in 0..9 {
         let mut altered = platform.clone();
         let mut request = request.clone();

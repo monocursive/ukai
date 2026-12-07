@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tarfile
 
-from coordinates import LINUX_TARGETS as TARGETS
+from coordinates import ALL_LINUX_TARGETS as TARGETS
 from notices import checked, read_source
 
 # A semantic release version: the archive name and the installer's downgrade

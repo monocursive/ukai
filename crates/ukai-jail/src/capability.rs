@@ -294,17 +294,8 @@ pub const REASON_ES_TOO_MANY_CLIENTS: &str = "es_too_many_clients";
 
 /// A build-time limitation can be reported by explain without probing the host.
 #[must_use]
-pub fn build_unavailability(requirement: Requirement) -> Option<&'static str> {
-    if cfg!(all(target_os = "macos", ukai_es_sdk_absent))
-        && matches!(
-            requirement,
-            Requirement::TreeTermination | Requirement::Limit(LimitKey::Wall)
-        )
-    {
-        Some(REASON_ES_SDK_ABSENT)
-    } else {
-        None
-    }
+pub fn build_unavailability(_requirement: Requirement) -> Option<&'static str> {
+    None
 }
 
 /// The requirements a `none` snapshot's restrictions derive.
@@ -396,24 +387,33 @@ mod tests {
 
     #[test]
     fn tool_requires_containment_observation_and_a_wall() {
-        let requirements = requirements(&snapshot_for(ProfileName::Tool));
+        let mut snapshot = snapshot_for(ProfileName::Tool);
+        let requirements_default = requirements(&snapshot);
+        assert!(
+            !requirements_default.contains(&Requirement::ClosedSetObservation),
+            "default chokepoint mode does not require ptrace observation"
+        );
         for expected in [
             Requirement::TreeTermination,
-            Requirement::ClosedSetObservation,
             Requirement::FilesystemContainment,
             Requirement::SyscallFilter,
             Requirement::NetworkNone,
-            Requirement::ProtectedCoverage(ProtectedCoverage::ExistingAndRoot),
+            Requirement::ProtectedCoverage(ProtectedCoverage::RootOnly),
             Requirement::Limit(LimitKey::Wall),
         ] {
             assert!(
-                requirements.contains(&expected),
-                "missing {expected} in {requirements:?}"
+                requirements_default.contains(&expected),
+                "missing {expected} in {requirements_default:?}"
             );
         }
         assert!(
-            !requirements.contains(&Requirement::Limit(LimitKey::Pids)),
+            !requirements_default.contains(&Requirement::Limit(LimitKey::Pids)),
             "a preferred pids ceiling is never a requirement"
+        );
+        snapshot.observation.mode = ObserveMode::On;
+        assert!(
+            requirements(&snapshot).contains(&Requirement::ClosedSetObservation),
+            "--trace / --observe on derives closed_set_observation"
         );
     }
 
@@ -444,12 +444,15 @@ mod tests {
 
     #[test]
     fn none_requires_a_cgroup_but_no_containment() {
-        let requirements = requirements(&snapshot_for(ProfileName::None));
+        let mut snapshot = snapshot_for(ProfileName::None);
+        let reqs = requirements(&snapshot);
         // J5-D: the portable name of the tree boundary (§3.1, I10); how a
         // platform provides it (a cgroup on Linux) is the platform's plan.
-        assert!(requirements.contains(&Requirement::ExecutionBoundary));
-        assert!(!requirements.contains(&Requirement::FilesystemContainment));
-        assert!(requirements.contains(&Requirement::ClosedSetObservation));
+        assert!(reqs.contains(&Requirement::ExecutionBoundary));
+        assert!(!reqs.contains(&Requirement::FilesystemContainment));
+        assert!(!reqs.contains(&Requirement::ClosedSetObservation));
+        snapshot.observation.mode = ObserveMode::On;
+        assert!(requirements(&snapshot).contains(&Requirement::ClosedSetObservation));
     }
 
     /// J18: only the kernel-bound key derives `owner_loss_termination`, on

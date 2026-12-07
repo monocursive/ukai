@@ -131,8 +131,6 @@ fn the_announced_closed_set_is_the_one_the_specification_names() {
     // announces null without borrowing Linux's observer claim.
     let expected = if cfg!(target_os = "linux") {
         serde_json::json!("linux-closed-v1")
-    } else if cfg!(all(target_os = "macos", not(ukai_es_sdk_absent))) {
-        serde_json::json!("macos-closed-v1")
     } else {
         serde_json::Value::Null
     };

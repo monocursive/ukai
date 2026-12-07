@@ -399,6 +399,10 @@ impl Fixture {
         let mut argv: Vec<String> = vec!["ukai-jail".into(), "run".into()];
         argv.push("--workspace".into());
         argv.push(self.workspace.display().to_string());
+        if !flags.contains(&"--observe") && !flags.contains(&"--trace") {
+            argv.push("--observe".into());
+            argv.push("on".into());
+        }
         argv.extend(flags.iter().map(|flag| (*flag).to_owned()));
         argv.push("--".into());
         argv.push("simulated-target".into());

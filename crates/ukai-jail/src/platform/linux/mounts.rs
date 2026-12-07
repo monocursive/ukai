@@ -57,13 +57,22 @@ pub(crate) fn is_allowed_device_node(path: &Path) -> bool {
 /// operator `--rw` grants). Vendor state is attempt-private, removed at
 /// settlement and never scanned, so it is outside the claim: a protected name
 /// the child creates there protects nothing and is claimed by nothing.
-pub(super) fn scan_coverage(scan: &jfs::ProtectedScan) -> String {
-    let within_bounds = scan.entries_seen <= jfs::ScanLimits::DEFAULT.max_entries
-        && scan.max_depth_seen <= jfs::ScanLimits::DEFAULT.max_depth;
-    if within_bounds && scan.skipped_symlinks.is_empty() {
-        "existing_and_root".to_owned()
-    } else {
-        "none".to_owned()
+pub(super) fn scan_coverage(scan: &jfs::ProtectedScan, requested: ProtectedCoverage) -> String {
+    if !scan.skipped_symlinks.is_empty() {
+        return "none".to_owned();
+    }
+    match requested {
+        ProtectedCoverage::RootOnly => "root_only".to_owned(),
+        ProtectedCoverage::ExistingAndRoot => {
+            let within_bounds = scan.entries_seen <= jfs::ScanLimits::DEFAULT.max_entries
+                && scan.max_depth_seen <= jfs::ScanLimits::DEFAULT.max_depth;
+            if within_bounds {
+                "existing_and_root".to_owned()
+            } else {
+                "none".to_owned()
+            }
+        }
+        ProtectedCoverage::None | ProtectedCoverage::AllDescendants => "none".to_owned(),
     }
 }
 
@@ -1036,19 +1045,26 @@ pub(super) fn prepare_mounts(
             continue;
         }
         let seen_before = aggregate.entries_seen;
-        let scan = jfs::scan_pinned(
-            &pin,
-            names,
-            jfs::ScanLimits {
-                max_entries: jfs::ScanLimits::DEFAULT
-                    .max_entries
-                    .saturating_sub(seen_before),
-                ..jfs::ScanLimits::DEFAULT
-            },
-        )
+        let scan = match coverage {
+            ProtectedCoverage::RootOnly => jfs::scan_pinned_root_only(&pin, names),
+            _ => jfs::scan_pinned(
+                &pin,
+                names,
+                jfs::ScanLimits {
+                    max_entries: jfs::ScanLimits::DEFAULT
+                        .max_entries
+                        .saturating_sub(seen_before),
+                    ..jfs::ScanLimits::DEFAULT
+                },
+            ),
+        }
         .map_err(|err| preparing(ErrorCode::MissingCapability, err.to_string()))?;
         pins.insert(source.clone(), pin);
-        if coverage == ProtectedCoverage::ExistingAndRoot && !scan.skipped_symlinks.is_empty() {
+        if matches!(
+            coverage,
+            ProtectedCoverage::RootOnly | ProtectedCoverage::ExistingAndRoot
+        ) && !scan.skipped_symlinks.is_empty()
+        {
             return Err(symlink_refusal(&scan.skipped_symlinks));
         }
         aggregate.entries_seen += scan.entries_seen;
@@ -1120,21 +1136,24 @@ pub(super) fn prepare_mounts(
         // Our placeholders mutate the root. Re-scan, rather than merely
         // accepting a new timestamp that could hide a concurrent mutation.
         if added_placeholders {
-            let checked = jfs::scan_pinned(
-                &pins[source],
-                names,
-                jfs::ScanLimits {
-                    // The placeholders this pass just created add one
-                    // entry each inside the root; the re-scan must be
-                    // able to see them without tripping the bound a
-                    // first scan at the cap would trip.
-                    max_entries: jfs::ScanLimits::DEFAULT
-                        .max_entries
-                        .saturating_sub(seen_before)
-                        .saturating_add(scan.absent_root_literals().len()),
-                    ..jfs::ScanLimits::DEFAULT
-                },
-            )
+            let checked = match coverage {
+                ProtectedCoverage::RootOnly => jfs::scan_pinned_root_only(&pins[source], names),
+                _ => jfs::scan_pinned(
+                    &pins[source],
+                    names,
+                    jfs::ScanLimits {
+                        // The placeholders this pass just created add one
+                        // entry each inside the root; the re-scan must be
+                        // able to see them without tripping the bound a
+                        // first scan at the cap would trip.
+                        max_entries: jfs::ScanLimits::DEFAULT
+                            .max_entries
+                            .saturating_sub(seen_before)
+                            .saturating_add(scan.absent_root_literals().len()),
+                        ..jfs::ScanLimits::DEFAULT
+                    },
+                ),
+            }
             .map_err(|e| preparing(ErrorCode::MissingCapability, e.to_string()))?;
             let expected: std::collections::BTreeSet<_> = scan
                 .absent_root_literals()

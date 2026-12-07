@@ -68,11 +68,6 @@ pub const GENERATED_ENVIRONMENT_NAMES: [&str; 2] = [PATH_NAME, TMPDIR_NAME];
 /// grant, so every lookup through it would miss anyway.
 pub const CONTAINED_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
-/// J17 (jail-macos.md §5): native runs attach the declared macos-closed-v1
-/// observer before release. SDK/entitlement/setup failure remains a runtime
-/// refusal in strict mode; this switch is not a host capability claim.
-pub const J17_OBSERVE: bool = true;
-
 /// Builds the baseline a built-in profile expands to.
 ///
 /// `lookup` reads the supervisor's environment for the admitted names. It is a
@@ -102,18 +97,13 @@ pub fn baseline(profile: ProfileName, platform: Os, lookup: &EnvLookup) -> Profi
         path: NativeString::Text(String::new()),
     };
 
-    // The macOS observation baseline (jail-macos.md §4.10, flipped by §5 /
-    // J17): `observe = on` behind the supervisor's third ES client while
-    // [`J17_OBSERVE`] holds, `off` before it. The policy snapshot records
-    // it as a baseline value, not an implicit choice (jail-v1 I02); with
-    // the pre-J17 baseline an explicit `--observe on` refuses with
-    // `unsupported_platform` (policy.rs).
+    // Default to chokepoint observation (`off`): kernel containment, proxy
+    // network/vault telemetry, cgroup ceilings, and verified process-tree death
+    // remain enforced at near-zero overhead. Pass `--trace` / `--observe on`
+    // (or `learn` / `[jail.commands]`) for ptrace closed-set syscall tracing.
     let observation = ObservationSnapshot {
         learning: false,
-        mode: match platform {
-            Os::Macos if !J17_OBSERVE => ObserveMode::Off,
-            _ => ObserveMode::On,
-        },
+        mode: ObserveMode::Off,
         evidence: EvidenceMode::Strict,
     };
 
@@ -131,7 +121,7 @@ pub fn baseline(profile: ProfileName, platform: Os, lookup: &EnvLookup) -> Profi
             // run set on redirecting git (a submodule's config, a planted
             // `commondir`, an included file, among others: jail-v1 §9.1).
             protected_segments: vec![".git/hooks".to_owned(), ".git/config".to_owned()],
-            protected_coverage: ProtectedCoverage::ExistingAndRoot,
+            protected_coverage: ProtectedCoverage::RootOnly,
             network_mode: NetworkMode::Proxy,
             network_allow: Vec::new(),
             limits: Ceilings {
@@ -154,7 +144,7 @@ pub fn baseline(profile: ProfileName, platform: Os, lookup: &EnvLookup) -> Profi
                 .iter()
                 .map(|segment| (*segment).to_owned())
                 .collect(),
-            protected_coverage: ProtectedCoverage::ExistingAndRoot,
+            protected_coverage: ProtectedCoverage::RootOnly,
             network_mode: NetworkMode::None,
             network_allow: Vec::new(),
             limits: Ceilings {
@@ -292,10 +282,7 @@ mod tests {
         );
         assert_eq!(baseline.limits.mem, None);
         assert_eq!(baseline.network_mode, NetworkMode::None);
-        assert_eq!(
-            baseline.protected_coverage,
-            ProtectedCoverage::ExistingAndRoot
-        );
+        assert_eq!(baseline.protected_coverage, ProtectedCoverage::RootOnly);
     }
 
     /// Audit 2026-10-08 M5: `agent` keeps Git metadata writable so commits
@@ -308,10 +295,7 @@ mod tests {
             baseline.protected_segments,
             vec![".git/hooks".to_owned(), ".git/config".to_owned()]
         );
-        assert_eq!(
-            baseline.protected_coverage,
-            ProtectedCoverage::ExistingAndRoot
-        );
+        assert_eq!(baseline.protected_coverage, ProtectedCoverage::RootOnly);
     }
 
     #[test]
@@ -336,18 +320,8 @@ mod tests {
         );
     }
 
-    /// jail-macos.md §4.10 with the §5 / J17 flip: the macOS baseline
-    /// observation mode follows [`J17_OBSERVE`] — `on` since native
-    /// observation landed — and stays a baseline value, recorded, not
-    /// implicit. A preferred initial build memory ceiling is recorded as
-    /// not applied. Linux keeps observation on and `build`'s ceiling absent.
     #[test]
-    fn macos_baselines_follow_the_j17_observe_switch_and_prefer_the_build_memory_ceiling() {
-        let expected_mode = if J17_OBSERVE {
-            ObserveMode::On
-        } else {
-            ObserveMode::Off
-        };
+    fn macos_baselines_prefer_the_build_memory_ceiling() {
         for profile in [
             ProfileName::Tool,
             ProfileName::Agent,
@@ -355,7 +329,6 @@ mod tests {
             ProfileName::None,
         ] {
             let baseline = baseline(profile, Os::Macos, &empty);
-            assert_eq!(baseline.observation.mode, expected_mode, "{profile:?}");
             assert_eq!(baseline.observation.evidence, EvidenceMode::Strict);
         }
         let mem = baseline(ProfileName::Build, Os::Macos, &empty)
@@ -374,7 +347,7 @@ mod tests {
             baseline(ProfileName::Tool, Os::Linux, &empty)
                 .observation
                 .mode,
-            ObserveMode::On
+            ObserveMode::Off
         );
     }
 

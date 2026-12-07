@@ -28,7 +28,7 @@ ukai-jail: receipt /home/u/.local/share/ukai/attempts/att_…/jail.json
 and Claude Code has no working default at all: the bundled
 [`claude`](../../crates/ukai-jail/profiles/launch/claude.toml) profile has its
 credential inputs commented out, and the
-[`claude-vault`](../../crates/ukai-jail/profiles/launch/claude-vault.toml)
+`claude-vault`
 starter needs a copied operator file, a raw API key and a `/bin/sh -c`
 wrapper, with "No automatic OAuth refresh". After this proposal (illustrative
 output, not a recorded run):

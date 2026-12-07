@@ -131,8 +131,8 @@ startup pairs, lifecycle fixtures, sanitized host archives and exact installed
 harnesses. The offline analysis verifies source hashes and compares the saved
 baseline. [Reproduction](REPRODUCE.md).
 
-The new [Claude vault starter](../../../../crates/ouro-jail/profiles/launch/claude-vault.toml)
-and [OpenCode vault starter](../../../../crates/ouro-jail/profiles/launch/opencode-vault.toml)
+The new Claude vault starter (`crates/ouro-jail/profiles/launch/claude-vault.toml`, later merged into [`claude.toml`](../../../../crates/ukai-jail/profiles/launch/claude.toml))
+and OpenCode vault starter (`crates/ouro-jail/profiles/launch/opencode-vault.toml`, later merged into [`opencode.toml`](../../../../crates/ukai-jail/profiles/launch/opencode.toml))
 each parsed and executed with a harmless fixture key on both hosts. These
 starter checks are distinct from the real-provider task results. Pinned Rust
 1.98.1 passed eight vault transport tests and the vault declaration regression

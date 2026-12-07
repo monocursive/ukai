@@ -222,7 +222,7 @@ fn every_compiled_in_include_target_is_a_build_input() {
     // The manifest itself is the definition the product digests; a parse
     // that lost entries would pass vacuously.
     assert!(
-        declared.len() >= 38,
+        declared.len() >= 35,
         "the inputs manifest did not parse: {declared:?}"
     );
 

@@ -319,6 +319,7 @@
         "protected_coverage": {
           "enum": [
             "none",
+            "root_only",
             "existing_and_root",
             "all_descendants"
           ]

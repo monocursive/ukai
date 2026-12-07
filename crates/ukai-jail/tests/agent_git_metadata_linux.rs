@@ -87,8 +87,17 @@ fn agent_run(jail: Jail, workspace: &Path, script: &str) -> Run {
     agent_run_with(jail, workspace, &[], script)
 }
 
-/// [`agent_run`] with `grants` (`--rw <path>`) besides the workspace.
+/// [`agent_run`] with `grants` (`--rw <path>`) besides the workspace,
+/// explicitly opting into `existing_and_root` coverage for the nested-repo
+/// tests below (since `root_only` is now the default).
 fn agent_run_with(jail: Jail, workspace: &Path, grants: &[&Path], script: &str) -> Run {
+    let config = jail.config_dir().join("config.toml");
+    std::fs::write(
+        &config,
+        "[jail.filesystem]\nprotected_coverage = \"existing_and_root\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut jail = jail
         .arg("run")
         .arg("--profile")
@@ -418,4 +427,60 @@ fn nested_repositories_within_the_bound_fit_a_1024_soft_descriptor_limit() {
         })
         .count();
     assert_eq!(protected, 900, "{receipt:#}");
+}
+
+/// Attempted, live: default `root_only` coverage protects root `.git/hooks`
+/// and `.git/config`, protects `--rw <repo>/.git`, and runs cleanly without
+/// scanning 600 nested repositories.
+#[test]
+fn default_root_only_protects_root_git_and_git_grant_without_walking_nested_repos() {
+    if !common::live() || !git_available() {
+        return;
+    }
+    let jail = Jail::new().unwrap();
+    let workspace = jail.root().join("workspace");
+    repository(&workspace);
+    nested_repositories(&workspace, 600);
+    let extra = jail.root().join("extra");
+    repository(&extra);
+    let extra_git = extra.join(".git");
+    let script = format!(
+        "if echo planted > .git/hooks/post-checkout; then exit 10; fi; \
+         if echo '[core] hooksPath = /tmp' >> .git/config; then exit 11; fi; \
+         if echo planted > {extra}/hooks/post-checkout; then exit 12; fi; \
+         if echo '[core] hooksPath = /tmp' >> {extra}/config; then exit 13; fi; \
+         {git} commit -q --allow-empty -m root-only || exit 14",
+        extra = extra_git.display(),
+        git = inside_git()
+    );
+    let run = jail
+        .arg("run")
+        .arg("--profile")
+        .arg("agent")
+        .arg("--workspace")
+        .arg(&workspace)
+        .arg("--rw")
+        .arg(&extra_git)
+        .receipt()
+        .target([
+            OsString::from("/bin/sh"),
+            OsString::from("-c"),
+            OsString::from(format!("cd {} && {script}", workspace.display())),
+        ])
+        .run()
+        .unwrap();
+    assert_eq!(
+        run.code(),
+        Some(0),
+        "stdout {} stderr {}",
+        run.stdout_text(),
+        run.stderr_text()
+    );
+    let receipt = common::settled(&run);
+    assert_eq!(
+        receipt["applied"]["filesystem"]["protected_coverage"], "root_only",
+        "{receipt:#}"
+    );
+    assert_eq!(receipt["policy"]["observe"], "off", "{receipt:#}");
+    assert_eq!(git(&workspace, &["log", "-1", "--format=%s"]), "root-only");
 }

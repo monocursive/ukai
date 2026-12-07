@@ -474,7 +474,7 @@ def workspace_line(receipt, frames, claims, state, size):
     observe_off = string(receipt, "policy", "observe") == "off"
     native_notify = string(receipt, "observer", "backend") == "es_notify"
     if write == "not_observed":
-        text = "not observed (--observe off)" if observe_off else "not observed"
+        text = "not observed (pass --trace)" if observe_off else "not observed"
     elif write == "unavailable":
         text = missing(state, size)
     elif write == "disagree":
@@ -665,7 +665,9 @@ def evidence_line(receipt, claims, state, size, another):
     parts, gaps = [], []
     statuses = {name: status_of(receipt, name) for name in CLASSES}
     if observe_off:
-        parts.append("observation off: exec, file and connect classes not observed")
+        parts.append(
+            "chokepoint mode: proxy and limits enforced; pass --trace for exec, file and connect classes"
+        )
     else:
         if attached is False:
             parts.append("observer not attached")

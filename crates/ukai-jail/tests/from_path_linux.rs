@@ -350,6 +350,11 @@ fn k35_k36_the_child_starts_where_the_operator_stood_and_its_root_is_read_only()
         return;
     }
     let live = Live::new();
+    write(
+        &live.config.join("config.toml"),
+        b"[jail.observation]\nmode = \"on\"\n",
+        0o600,
+    );
     live.profile("probe", "name = \"probe\"\njail = \"tool\"\n");
     write(&live.bin.join("probe"), PROBE, 0o755);
     let cwd = live.repo.join("src");
@@ -425,6 +430,11 @@ fn k39_the_program_line_precedes_exec_on_a_terminal() {
         return;
     }
     let live = Live::new();
+    write(
+        &live.config.join("config.toml"),
+        b"[jail.observation]\nmode = \"on\"\n",
+        0o600,
+    );
     live.profile("probe", "name = \"probe\"\njail = \"tool\"\n");
     write(&live.bin.join("probe"), PROBE, 0o755);
     let (mut master, mut slave) = (-1, -1);
@@ -1314,6 +1324,11 @@ fn f5_an_elf_program_changed_after_the_recheck_is_refused_not_run() {
         ] {
             let label = format!("{jail} {change:?}");
             let live = Live::new();
+            write(
+                &live.config.join("config.toml"),
+                b"[jail.observation]\nmode = \"on\"\n",
+                0o600,
+            );
             let name = format!("f5{jail}");
             live.profile(&name, &format!("name = \"{name}\"\njail = \"{jail}\"\n"));
             elf_shell(&live, &name);

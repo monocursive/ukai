@@ -2323,7 +2323,7 @@ fn read_applied(
                 // must not be reported as existing-and-covered.
                 "none".to_owned()
             } else {
-                scan_coverage(inputs.scan)
+                scan_coverage(inputs.scan, inputs.snapshot.filesystem.protected_coverage)
             },
             mounts,
         }),
@@ -2848,9 +2848,29 @@ impl Tree for Boundary {
     }
 
     /// Without the observer's final status, the backend's report is all
-    /// there is.
+    /// there is. After `__launch` was seen blocked on the release descriptor
+    /// and released, its only paths to exit before exec are an exec/setup
+    /// failure (which writes errno bytes to `error_fd` first) or a signal
+    /// (which bubblewrap reports as `128 + signal`, classified as `Unknown`
+    /// by `status_outcome`). Therefore a clean normal exit (`0..128`) with
+    /// `error_fd` at EOF and zero error bytes proves `execve` succeeded —
+    /// eliminating the `exec_unconfirmed` race on fast commands like
+    /// `/bin/true` (matching `uncontained.rs`).
     fn unobserved_outcome(&mut self, run: &mut RunState) -> Option<RunEvent> {
         let status = self.bwrap_status?;
+        run.error.drain();
+        if !run.error.bytes.is_empty() {
+            let (errno, detail) = super::launch::exec_failure_parts(&run.error.bytes);
+            return Some(RunEvent::ExecError { errno, detail });
+        }
+        if !run.exec_confirmed && !run.tracer_attached && run.error.eof {
+            let outcome = self.status_outcome(status);
+            if matches!(outcome, RunEvent::TargetExited { .. }) {
+                run.exec_confirmed = true;
+                run.pending.push_back(outcome);
+                return Some(RunEvent::ExecConfirmed);
+            }
+        }
         Some(backend_outcome(
             run.exec_confirmed,
             run.tracer_attached,

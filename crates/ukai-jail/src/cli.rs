@@ -200,9 +200,14 @@ pub struct PolicyArgs {
     /// Set a ceiling: `wall`, `pids`, `mem`, `swap`, `storage`, `inodes` or `cpu`.
     #[arg(long = "limit", value_name = "KEY=VALUE")]
     pub limit: Vec<String>,
-    /// Observation mode; the default is `on`.
+    /// Observation mode; the default is `off` (chokepoint mode: proxy and
+    /// limits enforced, syscall tracing off). Pass `--trace` or `--observe on`
+    /// to attach the ptrace closed-set observer.
     #[arg(long, value_name = "on|off", value_enum)]
     pub observe: Option<Observe>,
+    /// Attach the ptrace syscall observer (shorthand for `--observe on`).
+    #[arg(long, conflicts_with = "observe")]
+    pub trace: bool,
     /// Evidence mode; the default is `strict`.
     #[arg(long, value_name = "strict|best-effort", value_enum)]
     pub evidence: Option<Evidence>,
@@ -218,6 +223,18 @@ pub struct PolicyArgs {
 pub enum StateChoice {
     Attempt,
     Persistent,
+}
+
+impl PolicyArgs {
+    /// Effective observation override from `--trace` or `--observe`.
+    #[must_use]
+    pub fn effective_observe(&self) -> Option<ObserveMode> {
+        if self.trace {
+            Some(ObserveMode::On)
+        } else {
+            self.observe.map(Into::into)
+        }
+    }
 }
 
 impl From<StateChoice> for crate::launch_profile::StateKind {
@@ -401,6 +418,10 @@ pub struct DoctorArgs {
     /// Print JSON on stdout instead of text.
     #[arg(long)]
     pub json: bool,
+    /// Print copy-pasteable host setup remediation steps for unavailable
+    /// requirements (never modifies the host).
+    #[arg(long, conflicts_with = "json")]
+    pub fix: bool,
 }
 
 impl DoctorArgs {
@@ -531,6 +552,15 @@ mod tests {
         let Command::Doctor(doctor) = parse("doctor", &[]) else {
             panic!("not doctor");
         };
+        assert!(!doctor.fix);
+        let Command::Doctor(doctor_fix) = parse("doctor", &["--fix"]) else {
+            panic!("not doctor --fix");
+        };
+        assert!(doctor_fix.fix);
+        assert!(
+            Cli::try_parse_from(["ukai-jail", "doctor", "--fix", "--json"]).is_err(),
+            "--fix and --json must conflict"
+        );
         let Command::Run(run) = parse("run", &["--", "/bin/true"]) else {
             panic!("not run");
         };
@@ -629,6 +659,19 @@ mod tests {
         let error = Cli::try_parse_from(["ukai-jail", "explain", "--evidence", "best_effort"])
             .expect_err("only the documented spelling");
         assert_eq!(error.exit_code(), 2);
+
+        let traced = Cli::try_parse_from(["ukai-jail", "explain", "--trace"]).expect("--trace");
+        let Command::Explain(traced_args) = traced.command else {
+            panic!("expected explain")
+        };
+        assert_eq!(
+            traced_args.policy.effective_observe(),
+            Some(ObserveMode::On)
+        );
+
+        let conflict = Cli::try_parse_from(["ukai-jail", "explain", "--trace", "--observe", "off"])
+            .expect_err("--trace conflicts with --observe");
+        assert_eq!(conflict.exit_code(), 2);
     }
 
     #[test]

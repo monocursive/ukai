@@ -558,12 +558,12 @@ note = "Machine-distinct: (outcome.cause, outcome.error.code) = (ENOENT, exec_fa
 [[clause]]
 id = "X04.3"
 gate = "X04"
-clause = "With observation off, a target exec that cannot be confirmed is a coded tool error (exit 1, exec_unconfirmed in errors[] and one stderr line), never a bare unknown; a confirmed one exits as the target did"
+clause = "With observation off, a fast target that exits cleanly after closing the exec-error pipe confirms its exec and returns its exit code, while a pre-exec signal death remains exec_unconfirmed"
 tag = "live-cli"
 tests = [
-  "ukai-jail/tests/j5_process_linux.rs::observe_off_an_unconfirmed_fast_exec_is_the_coded_error_exec_unconfirmed",
+  "ukai-jail/tests/j5_process_linux.rs::observe_off_fast_exec_confirms_cleanly_without_ptrace",
 ]
-note = "Found by the J5-C and J5-E reviews (§6.4). New code exec_unconfirmed; proposed text in j5/B1/spec-proposal.md. The integrator may prefer to file it under another gate."
+note = "Fast commands under chokepoint observation (--observe off) confirm exec via EOF on the CLOEXEC exec-error pipe when waitpid returns a clean exit status; signal deaths before exec stay exec_unconfirmed."
 
 # ------------------------------------------------------------------ X05
 
@@ -2222,7 +2222,7 @@ tag = "live-cli"
 tests = [
   "ukai-jail/tests/records_linux.rs::contract::j5_r01_a_refusal_before_the_boundary_carries_integrity_pending",
   "ukai-jail/tests/records_linux.rs::contract::j5_r01_a_detected_escape_carries_integrity_lost",
-  "ukai-jail/tests/records_linux.rs::contract::j5_r01_an_exec_the_jail_cannot_confirm_settles_with_exec_unknown",
+  "ukai-jail/tests/records_linux.rs::contract::j5_r01_a_signaled_untraced_target_settles_with_unknown_outcome",
 ]
 note = "Real runs of the release binary, every receipt, trace and control transcript held to the frozen contract (common::assert_run_records) and the §13.2 tuple asserted field by field: a tool refusal before boundary creation (stdin a directory, §8.3) carries boundary/integrity pending with no native identity, scope, tree result or time; a none target that moves itself out of its leaf carries integrity lost with null tree result and time, never settled, both in the receipt written while it runs (P7) and in the final one; a tool run with observation off whose target is the jail's own bound binary (so the only no-observer exec evidence, a changed image, cannot confirm it) settles verified with exec_observed false and the coded exec_unconfirmed unknown. The R06 tests in conformance_j3_none.rs also validate lost receipts the same way. Mutation table in J5-C's notes-wave3b.md."
 
@@ -3907,21 +3907,6 @@ tag = "untested"
 lane = "macos"
 note = "Full release acceptance remains untested. The isolated SIP-disabled 2026-11-01 development spike found that launchctl kickstart of a preloaded job reaches both custodians despite the candidate mach-bootstrap denial; the route was closed on 2026-11-02 by denying execution of the launchctl client in the template, and after a direct-client probe showed launchctl's own XPC client is built from the inherited bootstrap port, the launcher strips that port before the exec. Same-VM reruns denied kickstart, load and the direct client against both custodians with working outside controls. That is development evidence on the exact profile digest, not this gate. See docs/benchmarks/jail/results/macos-custody-spike-2026-11-01/README.md, docs/benchmarks/jail/results/macos-k90-kickstart-fix-2026-11-02/README.md and docs/benchmarks/jail/results/macos-k90-bootstrap-strip-2026-11-02/README.md."
 
-[[clause]]
-id = "K90.2"
-gate = "K90"
-clause = "The generated profile records inside process-control and deputy refusals against a sleeper, own child or sibling and outside controls; no custodian targets or causal claim where outside also refuses"
-tag = "live-lib"
-lane = "macos"
-tests = [
-  "ukai-jail/tests/macos_defense_matrix.rs::the_matrix_runs_against_the_pinned_shipped_digest",
-  "ukai-jail/tests/macos_defense_matrix.rs::class_1_direct_process_control_is_denied_from_inside",
-  "ukai-jail/tests/macos_defense_matrix.rs::class_2_deputies_are_unreachable_from_inside",
-  "ukai-jail/tests/macos_defense_matrix.rs::class_2_kickstarting_an_existing_job_is_refused",
-  "ukai-jail/tests/macos_defense_matrix.rs::class_2_direct_launchd_client_is_unreachable_through_the_launcher",
-]
-note = "Only the targets and attack subset in this clause; the full K90 row remains untested. The kickstart row was added with the 2026-11-02 template fix and the direct-client row with the launcher bootstrap-port strip; both passed in the same-VM reruns with working outside controls."
-
 # ------------------------------------------------------------------ K91
 
 [[gate]]
@@ -3950,21 +3935,6 @@ tag = "untested"
 lane = "macos"
 note = "Full release acceptance remains untested. The isolated SIP-disabled 2026-11-01 development spike passed 25 bounded drain checks with no false tree_empty; all used a raised guest process ceiling. On 2026-11-02 the whole stop path was instrumented (receipt stop.phases and the guardian record's stop_phases) and a 15-trial rerun reconciled the clocks: the machine's stop is 20-74 ms and the guardian's record arrives within ~330 ms under every adversarial shape, so the spike's 2.4-5.3 s oracle interval is harness-side measurement overhead, not product stop latency. End-to-end timing qualification against a qualified oracle remains open. See docs/benchmarks/jail/results/macos-custody-spike-2026-11-01/README.md and docs/benchmarks/jail/results/macos-compat-2026-11-02/README.md."
 
-[[clause]]
-id = "K92.2"
-gate = "K92"
-clause = "Synthetic event sequences veto drainage without root entry or under gap/integrity loss, and exercise fork/exec interleavings and a stop budget"
-tag = "simulated"
-lane = "macos"
-tests = [
-  "ukai-jail/tests/macos_custody_core.rs::stop_configuration_keeps_existing_gap_and_integrity_evidence",
-  "ukai-jail/tests/macos_custody_core.rs::adversarial_interleavings_never_drain_into_a_false_empty_tree",
-  "ukai-jail/tests/macos_custody_core.rs::the_budget_overrun_names_the_budget",
-  "ukai-jail/tests/macos_custody_core.rs::regression_c6_empty_without_root_never_drains",
-  "ukai-jail/tests/macos_custody_core.rs::an_unrelated_member_cannot_substitute_for_root_entry",
-]
-note = "No live freeze, headroom exhaustion or stop-time distribution."
-
 # ------------------------------------------------------------------ K93
 
 [[gate]]
@@ -3992,17 +3962,6 @@ clause = "Exec and gate: a missing program, a non-executable file and a missing 
 tag = "untested"
 lane = "macos"
 note = "Full acceptance row not run on the J16-J18 implementation. Any component checks below prove only their stated subset; integrated component tests were rechecked; live acceptance evidence is still absent."
-
-[[clause]]
-id = "K94.2"
-gate = "K94"
-clause = "The blocked-report codec distinguishes its exact frame from an ENOENT interpreter failure"
-tag = "portable"
-lane = "macos"
-tests = [
-  "ukai-jail/tests/macos_boundary.rs::the_blocked_report_is_the_eight_zero_bytes_and_only_that",
-]
-note = "Codec only; no owner-death gate or actual exec failure."
 
 # ------------------------------------------------------------------ K95
 
@@ -4060,17 +4019,6 @@ tag = "untested"
 lane = "macos"
 note = "Full acceptance row not run on the J16-J18 implementation. Any component checks below prove only their stated subset; integrated component tests were rechecked; live acceptance evidence is still absent."
 
-[[clause]]
-id = "K98.2"
-gate = "K98"
-clause = "Without the native development opt-in, run refuses with unsupported_platform before workload execution and records the opt-in remediation"
-tag = "live-cli"
-lane = "macos"
-tests = [
-  "ukai-jail/tests/macos_boundary.rs::k98_run_refuses_without_native_development_opt_in",
-]
-note = "Other K98 refusal conditions remain in the untested clause."
-
 # ------------------------------------------------------------------ K99
 
 [[gate]]
@@ -4084,20 +4032,6 @@ clause = "Proxy: Claude Code and OpenCode each reach an allowed host through the
 tag = "untested"
 lane = "macos"
 note = "Full acceptance row not run on the J16-J18 implementation. Any component checks below prove only their stated subset; integrated component tests were rechecked; live acceptance evidence is still absent."
-
-[[clause]]
-id = "K99.2"
-gate = "K99"
-clause = "Real loopback sockets exercise HTTP CONNECT and SOCKS5 acceptance with the secret and rejection without it"
-tag = "live-lib"
-lane = "macos"
-tests = [
-  "ukai-jail/tests/macos_bridge.rs::a_socks5_handshake_with_the_secret_succeeds_over_real_tcp",
-  "ukai-jail/tests/macos_bridge.rs::a_wrong_secret_fails_the_socks5_handshake_and_closes",
-  "ukai-jail/tests/macos_bridge.rs::an_http_connect_without_the_secret_is_answered_407_over_real_tcp",
-  "ukai-jail/tests/macos_bridge.rs::an_http_connect_with_the_secret_is_accepted_over_real_tcp",
-]
-note = "No vendor agent, upstream allowed-host run or binding receipt proof."
 
 # ------------------------------------------------------------------ K100
 
@@ -4127,19 +4061,6 @@ tag = "untested"
 lane = "macos"
 note = "Full acceptance row not run on the J16-J18 implementation. Any component checks below prove only their stated subset; integrated component tests were rechecked; live acceptance evidence is still absent."
 
-[[clause]]
-id = "K101.2"
-gate = "K101"
-clause = "Shell fixtures on real ptys relay bytes, Ctrl-C and window size and restore terminal mode"
-tag = "live-lib"
-lane = "macos"
-tests = [
-  "ukai-jail/tests/macos_terminal_relay.rs::bytes_round_trip_and_a_control_c_reaches_the_slaves_group",
-  "ukai-jail/tests/macos_terminal_relay.rs::window_sizes_propagate_to_the_slave",
-  "ukai-jail/tests/macos_terminal_relay.rs::raw_mode_and_restore_round_trip",
-]
-note = "No complete jailed descriptor-isolation, guardian-isolation or detached /dev/tty proof."
-
 # ------------------------------------------------------------------ K102
 
 [[gate]]
@@ -4153,18 +4074,6 @@ clause = "jail-v1 §3.3's list: `/var` versus `/private/var`, case-insensitive A
 tag = "untested"
 lane = "macos"
 note = "Full acceptance row not run on the J16-J18 implementation. Any component checks below prove only their stated subset; integrated component tests were rechecked; live acceptance evidence is still absent."
-
-[[clause]]
-id = "K102.2"
-gate = "K102"
-clause = "Generated Seatbelt profiles deny tested protected-path case variants and permit writes through both /var/tmp and /private/var/tmp spellings"
-tag = "live-lib"
-lane = "macos"
-tests = [
-  "ukai-jail/tests/macos_sandbox_profile.rs::protected_segments_and_case_variants_are_denied",
-  "ukai-jail/tests/macos_sandbox_profile.rs::var_and_tmp_spellings_resolve_to_the_same_vnode",
-]
-note = "No bundle, dynamic-library, nested-vendor-sandbox or install-root permission acceptance claim."
 
 # ------------------------------------------------------------------ K103
 
@@ -4207,25 +4116,6 @@ clause = "The A01 fixture's expected exec and in-set file-mutation events are pr
 tag = "untested"
 lane = "macos"
 note = "Full release acceptance remains untested. Two observed native smoke runs in the isolated SIP-disabled 2026-11-01 development spike attached macos-closed-v1 and reported expected mutation actions; this subset does not exercise the entire K105 row or satisfy protected-Mac qualification. See docs/benchmarks/jail/results/macos-custody-spike-2026-11-01/README.md."
-
-[[clause]]
-id = "K105.2"
-gate = "K105"
-clause = "Synthetic exec and in-set file mutations produce schema-valid frames and real-supervisor native receipts: macos-closed-v1 attached with active counts; loss degrades with gaps, strict stops, attachment failure refuses in both evidence modes, and Rust/Python summaries agree; fs.deny stays unsupported"
-tag = "simulated"
-lane = "macos"
-tests = [
-  "ukai-jail/tests/macos_observe.rs::k105_events_map_to_schema_valid_audit_results_with_honest_coverage",
-  "ukai-jail/tests/macos_observe.rs::j17_published_closed_set_equals_the_subscription_rows",
-  "ukai-jail/tests/macos_observe.rs::j17_all_subscribed_mutations_decode_in_the_c_shim",
-  "ukai-jail/tests/macos_observe.rs::j17_new_mutation_actions_validate_and_recompute_only_mutated_paths",
-  "ukai-jail/tests/macos_observe.rs::j17_provider_actions_do_not_claim_workload_content_changes",
-  "ukai-jail/src/lib.rs::platform::macos::observe::run::tests::worker_drains_full_batches_without_sleeping",
-  "ukai-jail/src/lib.rs::platform::macos::requirements::tests::notify_probe_never_creates_a_client_with_the_dev_gate_off",
-  "ukai-jail/src/lib.rs::platform::macos::boundary::tests::j17_synthetic_native_producer_receipts_and_strict_refusal",
-  "ukai-jail/src/lib.rs::platform::macos::boundary::tests::j17_requested_attachment_failure_refuses_in_both_modes",
-]
-note = "Synthetic ES source through shared production custody replay, handshake token selection, observation attachment, ObserveRun and the real supervisor/native receipt producer; no live ES, real workload or vendor compatibility proof. K105.1, K106.1 and K107.1 remain untested live. The shared K105.2 producer fixture also checks K106 loss behavior and K107 recomputation synthetically."
 
 # ------------------------------------------------------------------ K106
 

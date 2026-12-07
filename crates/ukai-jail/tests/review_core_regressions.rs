@@ -159,11 +159,27 @@ fn a_native_string_never_carries_a_nul() {
 /// derivation started demanding a cgroup for every observed run.
 #[test]
 fn an_execution_cgroup_is_required_by_a_tree_limit_not_by_observation() {
-    let observed = ukai_jail::policy::resolve(&inputs("/srv/work", Vec::new())).expect("resolves");
+    let default = ukai_jail::policy::resolve(&inputs("/srv/work", Vec::new())).expect("resolves");
+    assert_eq!(
+        default.snapshot.observation.mode,
+        ukai_jail::records::ObserveMode::Off,
+        "chokepoint observation (`off`) is the default"
+    );
+    assert!(
+        !default
+            .requirements
+            .contains(&ukai_jail::capability::Requirement::ExecutionBoundary),
+        "default tool policy requires no cgroup: {:?}",
+        default.requirements
+    );
+
+    let mut observed_inputs = inputs("/srv/work", Vec::new());
+    observed_inputs.baseline.observation.mode = ukai_jail::records::ObserveMode::On;
+    let observed = ukai_jail::policy::resolve(&observed_inputs).expect("resolves");
     assert_eq!(
         observed.snapshot.observation.mode,
         ukai_jail::records::ObserveMode::On,
-        "observation is on by default"
+        "observation enabled explicitly"
     );
     assert!(
         !observed

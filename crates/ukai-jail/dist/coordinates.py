@@ -28,6 +28,16 @@ UNSUPPORTED_CLAUSES = list(_RELEASE['jail']['unsupported_clauses'])
 # Linux: native macOS execution refuses, so no Darwin archive is released.
 ELF_MACHINE = dict(_RELEASE['jail']['elf_machine_by_target'])
 LINUX_TARGETS = tuple(ELF_MACHINE)
+# Static musl Linux targets supported for glibc-independent builds (works on
+# Ubuntu 22.04/24.04/26.04, Debian, Fedora, Arch, and Alpine/musl).
+STATIC_ELF_MACHINE = dict(_RELEASE['jail'].get('static_elf_machine_by_target', {}))
+STATIC_LINUX_TARGETS = tuple(STATIC_ELF_MACHINE)
+ALL_LINUX_ELF_MACHINE = {**ELF_MACHINE, **STATIC_ELF_MACHINE}
+ALL_LINUX_TARGETS = tuple(ALL_LINUX_ELF_MACHINE)
+
+
+def is_static_target(target):
+    return target in STATIC_ELF_MACHINE
 STABLE_TARGET = _RELEASE['jail']['stable_target']
 STABLE_HOST = _RELEASE['jail']['stable_host']
 ARM_PREVIEW_VERSION = _RELEASE['jail']['arm_preview_version']

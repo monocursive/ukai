@@ -1,20 +1,11 @@
-/// Embedded profiles stay experimental until their exact version has a live A-row.
+/// Embedded Tier-1 launch profiles (vault-backed, persistent state, binary-bound).
+/// Profiles stay experimental until their exact version has a live A-row.
 pub fn bundled_profile(name: &str) -> Option<&'static str> {
     match name {
-        "aider" => Some(include_str!("launch/aider.toml")),
-        "amp" => Some(include_str!("launch/amp.toml")),
-        "auggie" => Some(include_str!("launch/auggie.toml")),
         "claude" => Some(include_str!("launch/claude.toml")),
-        "cline" => Some(include_str!("launch/cline.toml")),
         "codex" => Some(include_str!("launch/codex.toml")),
-        "copilot" => Some(include_str!("launch/copilot.toml")),
-        "cursor" => Some(include_str!("launch/cursor.toml")),
-        "droid" => Some(include_str!("launch/droid.toml")),
         "gemini" => Some(include_str!("launch/gemini.toml")),
-        "goose" => Some(include_str!("launch/goose.toml")),
-        "kilo" => Some(include_str!("launch/kilo.toml")),
         "opencode" => Some(include_str!("launch/opencode.toml")),
-        "pi" => Some(include_str!("launch/pi.toml")),
         _ => None,
     }
 }

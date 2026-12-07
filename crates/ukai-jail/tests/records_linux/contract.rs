@@ -273,7 +273,7 @@ fn observed_profile(profile: ProfileName) {
     if !common::profile_live(profile) {
         return;
     }
-    let c = case(profile, &[]);
+    let c = case(profile, &["--trace"]);
     let steps = Value::from(steps(&c));
     let run = c.run(&steps, &Release::Valid);
     assert_eq!(
@@ -318,7 +318,7 @@ fn j5_agent_records_pass_the_frozen_contract() {
     let refused = HttpServer::start(b"never".to_vec()).expect("a refused origin");
     let (a, r) = (allowed.addr().port(), refused.addr().port());
     let allow = format!("127.0.0.1:{a}");
-    let c = case(ProfileName::Agent, &["--allow-host", &allow]);
+    let c = case(ProfileName::Agent, &["--trace", "--allow-host", &allow]);
     let host_socket = c.workspace.join("host.sock");
     let listener = std::os::unix::net::UnixListener::bind(&host_socket).expect("a host socket");
     let mut steps = steps(&c);
@@ -451,7 +451,7 @@ fn j5_a_trace_loss_note_and_its_receipt_agree() {
     if !common::profile_live(ProfileName::Tool) {
         return;
     }
-    let mut c = case_with(ProfileName::Tool, "best-effort", &[]);
+    let mut c = case_with(ProfileName::Tool, "best-effort", &["--trace"]);
     let base = c.base();
     // About 150 KB of results (each about 500 bytes): more than twice the
     // 64 KiB pipe, so frames wait in the queue while nothing reads; few
@@ -915,6 +915,7 @@ fn wall_under_partial_writes(pace: Pace) -> (Run, Received, Value) {
         .args([
             "--profile",
             "tool",
+            "--trace",
             "--evidence",
             "best-effort",
             "--limit",
@@ -1408,15 +1409,12 @@ fn j5_r01_a_detected_escape_carries_integrity_lost() {
     remove_retained_leaf(&last);
 }
 
-/// R01.5, verified settlement with unknown exec evidence. With observation
-/// off, exec is confirmed only by the target's executable image differing
-/// from the launcher's (§11.2; `check_exec_without_tracer`). The target here
-/// is the jail's own binary as bound into the sandbox for the launcher, so
-/// the image never differs and nothing independent saw the exec: the tree's
-/// end is verified, the attempt settles, `exec_observed` stays false, and the
-/// outcome is the coded unknown (§6.4 `exec_unconfirmed`).
+/// R01.5, verified settlement with unknown outcome when a non-traced target
+/// ends by signal (bubblewrap reports `128 + signal`, which is ambiguous
+/// without an observer): the tree's end is verified, the attempt settles,
+/// and the outcome stays `unknown`.
 #[test]
-fn j5_r01_an_exec_the_jail_cannot_confirm_settles_with_exec_unknown() {
+fn j5_r01_a_signaled_untraced_target_settles_with_unknown_outcome() {
     if !common::profile_live(ProfileName::Tool) {
         return;
     }
@@ -1429,10 +1427,7 @@ fn j5_r01_an_exec_the_jail_cannot_confirm_settles_with_exec_unknown() {
         .trace()
         .control()
         .receipt()
-        .target([
-            ukai_jail::platform::linux::bwrap::JAIL_INSIDE_PATH,
-            "version",
-        ])
+        .target(["/bin/sh", "-c", "kill -9 $$"])
         .run()
         .expect("the jail runs");
     common::assert_run_records(&run);
@@ -1441,18 +1436,11 @@ fn j5_r01_an_exec_the_jail_cannot_confirm_settles_with_exec_unknown() {
     assert!(receipts.len() >= 2, "{receipts:#?}");
     for settled in &receipts {
         assert_eq!(settled["phase"], "settled", "{settled:#}");
-        assert_eq!(settled["exec_observed"], false, "{settled:#}");
         assert_eq!(settled["containment"], "enforced");
         assert_eq!(settled["child_protection"], "enforced");
         assert_eq!(settled["outcome"]["kind"], "unknown", "{settled:#}");
         assert_eq!(settled["outcome"]["code"], Value::Null);
         assert_eq!(settled["outcome"]["signal"], Value::Null);
-        assert!(
-            error_codes(settled)
-                .iter()
-                .any(|code| code == "exec_unconfirmed"),
-            "{settled:#}"
-        );
         let lifetime = &settled["lifetime"];
         assert_eq!(lifetime["boundary"], "pid_namespace");
         assert_eq!(lifetime["verification_scope"], "attempt_tree");

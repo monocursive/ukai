@@ -1377,7 +1377,7 @@ impl View<'_> {
             scan.paths.count(MODIFIED),
         );
         let text = match write {
-            Claim::NotObserved if observe_off => "not observed (--observe off)".to_owned(),
+            Claim::NotObserved if observe_off => "not observed (pass --trace)".to_owned(),
             Claim::NotObserved => "not observed".to_owned(),
             Claim::NoJournal => self.state.missing().unwrap_or_default(),
             Claim::Disagree => "journal and receipt disagree on fs.write".to_owned(),
@@ -1758,7 +1758,10 @@ impl View<'_> {
         let mut parts = Vec::new();
         let observe_off = observe == "off";
         if observe_off {
-            parts.push("observation off: exec, file and connect classes not observed".to_owned());
+            parts.push(
+                "chokepoint mode: proxy and limits enforced; pass --trace for exec, file and connect classes"
+                    .to_owned(),
+            );
         } else {
             if self
                 .receipt

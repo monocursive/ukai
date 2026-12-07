@@ -307,20 +307,24 @@ fn run_script(
         fill_at_settlement,
     };
     let before_settlement = Arc::clone(&script.before_settlement);
-    let cli::Command::Run(args) = cli::Cli::parse_from([
+    let mut argv = vec![
         "ukai-jail",
         "run",
         "--profile",
         "none",
         "--evidence",
         "best-effort",
+    ];
+    if observed {
+        argv.extend(["--observe", "on"]);
+    }
+    argv.extend([
         "--workspace",
         workspace.to_str().unwrap(),
         "--",
         "simulated-target",
-    ])
-    .command
-    else {
+    ]);
+    let cli::Command::Run(args) = cli::Cli::parse_from(argv).command else {
         unreachable!()
     };
     let context = supervisor::Context {

@@ -306,6 +306,26 @@ class ReleaseTests(unittest.TestCase):
                      self.root / 'test.key', wrong)
         self.assertFalse((self.root / 'refused/release-plan.json').exists())
 
+    def test_static_musl_targets_package_and_verify(self):
+        from prepare_release import verify_elf
+        self.assertEqual(
+            coordinates.STATIC_LINUX_TARGETS,
+            ('x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl'),
+        )
+        for target, machine in coordinates.STATIC_ELF_MACHINE.items():
+            with self.subTest(target=target):
+                self.assertTrue(coordinates.is_static_target(target))
+                binary = self.root / f'static-{target}'
+                contents = bytearray(64)
+                contents[:6] = b'\x7fELF\x02\x01'
+                contents[18:20] = machine.to_bytes(2, 'little')
+                binary.write_bytes(contents)
+                verify_elf(bytes(contents), target)
+                verify_build(version(target), REVISION, INPUTS, target)
+                archive = create_archive(binary, target, self.root / 'musl-out', '0.2.0-rc.1')
+                self.assertEqual(archive.name, f'ukai-jail-0.2.0-rc.1-{target}.tar.gz')
+                self.assertTrue(archive.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

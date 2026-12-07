@@ -700,8 +700,8 @@ class VmSummaryTests(unittest.TestCase):
                 'state_cleanup': 'pending', 'child_protection': 'enforced', 'errors': [{'code': 'tree_unknown'}]}
         (self.root/'jail.json').write_bytes(encoded(host));(self.root/'trace.ndjson').unlink()
         status = 'NOT settled (prepared) · outcome unknown (wall_expiry) · survivors: NOT verified · errors: tree_unknown: run ukai-jail gc · integrity lost: state retained'
-        workspace = 'workspace: not observed (--observe off)'
-        evidence = 'evidence: observation off: exec, file and connect classes not observed · proxy.net, limits not observed · no local journal'
+        workspace = 'workspace: not observed (pass --trace)'
+        evidence = 'evidence: chokepoint mode: proxy and limits enforced; pass --trace for exec, file and connect classes · proxy.net, limits not observed · no local journal'
         cleanup = 'vendor state cleanup pending: run ukai-jail gc'
         summary = {'schema':'ukai.jail.summary/1','attempt_id':HOST_ID,'receipt_digest':canonical_hash(host),
                    'journal':'absent','lines':[

@@ -44,6 +44,10 @@
             "x86_64-unknown-linux-gnu": 62,
             "aarch64-unknown-linux-gnu": 183
         },
+        "static_elf_machine_by_target": {
+            "x86_64-unknown-linux-musl": 62,
+            "aarch64-unknown-linux-musl": 183
+        },
         "arm_preview_version": "0.1.0-rc.8",
         "stable_target": "x86_64-unknown-linux-gnu",
         "stable_host": "Ubuntu 26.04.1 LTS x86_64, kernel 7.0.0-31-generic, bubblewrap 0.11.1, with the reference cgroup delegation and ptrace observation.",
