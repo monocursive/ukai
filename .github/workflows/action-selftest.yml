@@ -32,7 +32,7 @@ defaults:
     shell: bash
 env:
   UKAI_ACTION_VERSION: 0.2.0
-  UKAI_ACTION_TAG: ukai-jail-action-v0.1.1
+  UKAI_ACTION_TAG: ukai-jail-action-v0.2.0
   T: .github/action-tests
 jobs:
   lint:
@@ -677,7 +677,7 @@ jobs:
         id: run
         if: steps.tagged.outputs.tagged == '1'
         continue-on-error: true
-        uses: monocursive/ukai/action@ukai-jail-action-v0.1.1
+        uses: monocursive/ukai/action@ukai-jail-action-v0.2.0
         with:
           profile: tool
           workspace: ${{ runner.temp }}/tag-work
