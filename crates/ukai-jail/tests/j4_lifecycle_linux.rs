@@ -308,6 +308,7 @@ fn j4_a_contained_runs_watcher_holds_its_leafs_kill_file() {
     );
     let mut spawned = jail
         .arg("run")
+        .args(["--observe", "on"])
         .arg("--workspace")
         .arg(&ws)
         .control()
