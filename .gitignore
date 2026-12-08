@@ -7,7 +7,7 @@ target/
 
 # Editor and agent tooling state, never repository input.
 .elixir_ls/
-.claude/worktrees/
+.claude/
 .delta/
 .DS_Store
 
