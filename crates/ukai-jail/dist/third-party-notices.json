@@ -2494,8 +2494,8 @@
     }
   ],
   "inputs_sha256": {
-    "Cargo.lock": "47288365ab8109cd52370b0255962bc32ee3e8e95e5b39958dbc9d40bfa8bebd",
-    "Cargo.toml": "3cc10c9a71a628d9f3183aa8dd58985de1278c1d2b4bf576aed41c3de81a031e",
+    "Cargo.lock": "1ed5f78c23c156f351b198b3ed488b931f07729c9c8dfff474a53c1d020aed11",
+    "Cargo.toml": "13e402fb6418530981cf59492dd890b2a3f585fb9fb309b0ccb24666c6d9eb61",
     "LICENSE": "38184627dc06fbee992333e9d7009f4d9efdc724f00edf305067e266fa8cab11",
     "crates/ukai-jail/Cargo.toml": "88ecc753e2d7d49be12a9ce1beefb8665752959287183d15ade2c8148ce8b170",
     "crates/ukai-jail/data/uts46_unicode17_tables.rs": "645e9fef4c807e756ec42eb4b6e1eb12ab91a5e36f8602cbd827e82f6668f714",

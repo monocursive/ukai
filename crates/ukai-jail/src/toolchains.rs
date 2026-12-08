@@ -417,7 +417,8 @@ fn parse_workspace_rust_toolchain(workspace: &Path) -> Option<String> {
             && !trimmed.contains("..")
             && !trimmed.chars().any(char::is_control)
     };
-    if let Ok(Some(bytes)) = crate::state::read_capped(&workspace.join("rust-toolchain.toml"), 16 * 1024)
+    if let Ok(Some(bytes)) =
+        crate::state::read_capped(&workspace.join("rust-toolchain.toml"), 16 * 1024)
         && let Ok(text) = std::str::from_utf8(&bytes)
         && let Ok(table) = toml::from_str::<toml::Table>(text)
         && let Some(channel) = table
@@ -689,7 +690,8 @@ fn is_safe_ro_common(path: &Path, ctx: &DiscoveryContext<'_>) -> bool {
     if path.starts_with(&canon_ws) || canon_ws.starts_with(path) {
         return false;
     }
-    let canon_cfg = fs::canonicalize(ctx.config_dir).unwrap_or_else(|_| ctx.config_dir.to_path_buf());
+    let canon_cfg =
+        fs::canonicalize(ctx.config_dir).unwrap_or_else(|_| ctx.config_dir.to_path_buf());
     let canon_data = fs::canonicalize(ctx.data_dir).unwrap_or_else(|_| ctx.data_dir.to_path_buf());
     if path.starts_with(&canon_cfg)
         || canon_cfg.starts_with(path)

@@ -14,10 +14,10 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::records::{EvidenceMode, ObserveMode};
 
-/// `ukai-jail`: run one argv under one explicit policy and record what applied.
+/// `ukai`: zero-secret-exposure sandbox for coding agents and command-line tools.
 #[derive(Debug, Parser)]
 #[command(
-    name = "ukai-jail",
+    name = "ukai",
     about = "Run a command under an explicit policy and record what was applied.",
     disable_version_flag = true
 )]
@@ -34,6 +34,7 @@ pub enum Command {
     /// Prepare a boundary and run PROGRAM under it.
     Run(Box<RunArgs>),
     /// Replay an attempt's original journal, optionally following it live.
+    #[command(visible_alias = "log")]
     Tail(TailArgs),
     /// Run contained with read observation and derive a reviewable policy proposal.
     Learn(Box<LearnArgs>),
@@ -47,8 +48,8 @@ pub enum Command {
     Gc(GcArgs),
     /// Print versions and the schema identifiers this build announces.
     Version(VersionArgs),
-    /// Store or remove a credential source under the config directory.
-    #[command(subcommand)]
+    /// List, store or remove credential sources under the config directory.
+    #[command(subcommand, visible_alias = "auth")]
     Credential(CredentialCommand),
     /// List, show or remove persistent agent state.
     #[command(subcommand)]
@@ -64,7 +65,7 @@ pub enum Command {
     /// Approve project requests or add host and path grants to operator config.
     #[command(subcommand)]
     Allow(AllowCommand),
-    /// Inspect or stop the per-operator warm Linux guest (J18).
+    /// Inspect, stop or reset the per-operator warm Linux guest.
     #[command(subcommand)]
     #[cfg(target_os = "macos")]
     Vm(VmCommand),
@@ -76,6 +77,7 @@ pub enum Command {
 pub const VERBS: &[&str] = &[
     "run",
     "tail",
+    "log",
     "learn",
     "explain",
     "doctor",
@@ -83,6 +85,7 @@ pub const VERBS: &[&str] = &[
     "version",
     "help",
     "credential",
+    "auth",
     "state",
     "diff",
     "apply",
@@ -103,9 +106,12 @@ pub enum VmCommand {
     /// Ask the running `ukai-vm` to stop its warm guest; exits 0 when none
     /// is running.
     Stop(VmStopArgs),
+    /// Stop the warm guest and clear stale runtime state under the data directory
+    /// without removing the installed VM image.
+    Reset(VmResetArgs),
 }
 
-/// `ukai-jail vm status`.
+/// `ukai vm status`.
 #[derive(Debug, Args)]
 pub struct VmStatusArgs {
     /// Print JSON on stdout instead of text.
@@ -113,9 +119,17 @@ pub struct VmStatusArgs {
     pub json: bool,
 }
 
-/// `ukai-jail vm stop`.
+/// `ukai vm stop`.
 #[derive(Debug, Args)]
 pub struct VmStopArgs {
+    /// Print JSON on stdout instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `ukai vm reset`.
+#[derive(Debug, Args)]
+pub struct VmResetArgs {
     /// Print JSON on stdout instead of text.
     #[arg(long)]
     pub json: bool,
@@ -126,6 +140,7 @@ pub struct VmStopArgs {
 #[derive(Debug, Subcommand)]
 pub enum StateCommand {
     /// List every persistent state: launch name, workspace, generation.
+    #[command(visible_alias = "ls")]
     List(StateListArgs),
     /// Show one state's metadata and generation log.
     Show(StateNameArgs),
@@ -278,10 +293,21 @@ pub struct AllowProjectArgs {
 /// launch profile's `@config/credentials/ID` sources name.
 #[derive(Debug, Subcommand)]
 pub enum CredentialCommand {
+    /// List stored credential ids (never prints values).
+    #[command(visible_alias = "ls")]
+    List(CredentialListArgs),
     /// Read one value from stdin and store it as config/credentials/ID.
     Set(CredentialSetArgs),
     /// Remove config/credentials/ID.
     Rm(CredentialRmArgs),
+}
+
+/// `ukai credential list` / `ukai auth ls`.
+#[derive(Debug, Args)]
+pub struct CredentialListArgs {
+    /// Print JSON on stdout instead of text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `ukai-jail credential set ID`.
@@ -307,7 +333,8 @@ pub struct CredentialRmArgs {
 /// verb that resolves a plan takes these, `doctor` included.
 #[derive(Clone, Debug, Default, Args)]
 pub struct Selection {
-    /// Built-in profile name or a policy file path.
+    /// Built-in profile name or a policy file path (`none` is deprecated and
+    /// scheduled for removal in 0.2.0; run unsandboxed commands directly instead).
     #[arg(long, value_name = "agent|tool|build|none|FILE")]
     pub profile: Option<String>,
     /// Launch profile name.
@@ -876,8 +903,32 @@ mod tests {
 
         #[cfg(target_os = "macos")]
         {
-            let cli = Cli::try_parse_from(["ukai-jail", "vm", "stop"]).expect("parses");
+            let cli = Cli::try_parse_from(["ukai", "vm", "stop"]).expect("parses");
             assert!(matches!(cli.command, Command::Vm(VmCommand::Stop(_))));
+            let cli = Cli::try_parse_from(["ukai", "vm", "status", "--json"]).expect("parses");
+            assert!(matches!(cli.command, Command::Vm(VmCommand::Status(_))));
+            let cli = Cli::try_parse_from(["ukai", "vm", "reset", "--json"]).expect("parses");
+            assert!(matches!(cli.command, Command::Vm(VmCommand::Reset(_))));
+        }
+
+        let auth_ls = Cli::try_parse_from(["ukai", "auth", "ls", "--json"]).expect("auth ls");
+        assert!(matches!(
+            auth_ls.command,
+            Command::Credential(CredentialCommand::List(CredentialListArgs { json: true }))
+        ));
+        let log_cmd = Cli::try_parse_from(["ukai", "log", "--summary"]).expect("log");
+        assert!(matches!(
+            log_cmd.command,
+            Command::Tail(TailArgs { summary: true, .. })
+        ));
+        let state_ls = Cli::try_parse_from(["ukai", "state", "ls"]).expect("state ls");
+        assert!(matches!(
+            state_ls.command,
+            Command::State(StateCommand::List(_))
+        ));
+        for verb in ["auth", "log"] {
+            let argv = vec![OsString::from("ukai"), OsString::from(verb)];
+            assert_eq!(alias_argv(&argv), None, "{verb} must be a built-in verb");
         }
 
         let error = Cli::try_parse_from([

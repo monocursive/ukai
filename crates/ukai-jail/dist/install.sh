@@ -197,5 +197,10 @@ chmod 644 "$record"
 mv -f "$notice" "$prefix/ukai-jail.LICENSES.txt"
 mv -f "$record" "$prefix/ukai-jail.release"
 mv -f "$staged" "$prefix/ukai-jail"
+if [ ! -e "$prefix/ukai" ] && [ ! -L "$prefix/ukai" ]; then
+    ln -s ukai-jail "$prefix/ukai"
+elif [ -L "$prefix/ukai" ] && [ "$(readlink "$prefix/ukai")" = ukai-jail ]; then
+    ln -sf ukai-jail "$prefix/ukai"
+fi
 "$prefix/ukai-jail" version
-printf 'Installed release %s in %s. Add that directory to PATH if needed.\n' "$staged_version" "$prefix"
+printf 'Installed release %s in %s (ukai -> ukai-jail). Add that directory to PATH if needed.\n' "$staged_version" "$prefix"

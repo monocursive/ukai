@@ -80,6 +80,8 @@ cp "$BOOTSTRAP_ARTIFACTS/${url##*/}" "$output"
             result = self.run_installer(pipe=pipe)
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             self.assertEqual((self.prefix / 'ukai-jail').read_bytes(), self.binary.read_bytes())
+            self.assertTrue((self.prefix / 'ukai').is_symlink())
+            self.assertEqual(os.readlink(self.prefix / 'ukai'), 'ukai-jail')
         urls = [line for line in self.log.read_text().splitlines() if line.startswith('https://')]
         self.assertEqual(len(urls), 2)
         self.assertTrue(all('/releases/download/ukai-jail-v9.9.9-rc.1/' in url for url in urls))

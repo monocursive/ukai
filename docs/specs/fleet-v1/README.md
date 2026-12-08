@@ -1,7 +1,13 @@
 # Fleet v1: trusted-operator batch execution
 
-This is the first execution slice of North Star §6, implemented in the sibling
-`fleet/` Mix project and the Rust `crates/ukai` front door. The
+> **Archived:** The Elixir `fleet/` coordinator and `.github/workflows/fleet.yml`
+> were archived at git tag `archive/fleet-v1` during Phase 4 single-binary
+> consolidation. `crates/ukai` now builds the primary `ukai` CLI directly, and
+> this specification plus its recorded two-node evidence remain here as
+> historical archive.
+
+This is the first execution slice of North Star §6, originally implemented in
+the sibling `fleet/` Mix project and the former Rust `crates/ukai` front door. The
 [two-node evidence](evidence/2026-10-07-two-node/README.md) exercises the production
 CLI, TLS distribution, ledger and Jail on Linux x86_64 and Raspberry Pi aarch64.
 The records are versioned but **not frozen**. This is not full milestone-3 closure.

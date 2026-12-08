@@ -1,8 +1,14 @@
-# Get started with Ukai Jail
+# Get started with Ukai
 
-Start with a small command, see what the jail recorded, then use the same
-workflow for your own tools. You don't need to change agents or adopt a new
-way of working: `ukai-jail` wraps the command you already run.
+Start with a small command, see what Ukai recorded, then use the same workflow
+for your coding agents (`ukai claude`, `ukai codex`, `ukai opencode`,
+`ukai gemini`) and CI (`monocursive/ukai/action`). You don't need to change
+agents or adopt a new way of working: `ukai` (and its `ukai-jail` compatibility
+alias) wraps the command you already run.
+
+Everyday shortcuts: `ukai auth ls|set|rm` aliases `credential`, `ukai log`
+aliases `tail`, `ukai state ls` aliases `state list`, and on Apple Silicon
+macOS `ukai vm status|stop|reset` manages the warm Linux microVM.
 
 You choose the files it can read or change, the services it can contact, and
 how long it can run. A receipt tells you which controls were applied and how
@@ -85,12 +91,12 @@ the cold-boot preview path and the retired native macOS Endpoint Security
 custody track (see [ARCHITECTURE.md](ARCHITECTURE.md)):
 
 - **Automatic default on macOS:** Whenever a prepared VM image is installed
-  under `~/.local/share/ukai-vm` (or `UKAI_VM_HOME`), `ukai-jail run` and
-  `ukai-jail doctor` automatically select the warm microVM without needing
+  under `~/.local/share/ukai-vm` (or `UKAI_VM_HOME`), `ukai run` and
+  `ukai doctor` automatically select the warm microVM without needing
   `--vm` (`--vm` remains accepted to require the VM backend explicitly). Use
-  `ukai-jail vm status [--json]` and `ukai-jail vm stop` to inspect or stop the
-  warm guest; switching workspaces or toggling `--isolate` transparently
-  recycles an idle guest.
+  `ukai vm status [--json]`, `ukai vm stop`, and `ukai vm reset` to inspect,
+  stop, or clear stale runtime state for the warm guest; switching workspaces
+  or toggling `--isolate` transparently recycles an idle guest.
 - **Host-side credential vault and egress proxy (zero guest NIC):** When the
   guest session advertises `ukai.vm.host-vault-proxy/1`, the macOS host
   supervisor runs Ukai's Rust HTTP/CONNECT/SOCKS5/TLS proxy and credential
@@ -314,7 +320,7 @@ only the paths and services it needs.
 | `tool` | Tests and local commands | Writable workspace and scratch; no network. Existing `.git` and `.ukai` trees are protected from writes. |
 | `agent` | Coding agents that call a provider | Writable workspace, scratch, and temporary agent state. Network destinations need explicit grants. Git metadata stays writable except the hooks and configs that exist at launch. That does not make git metadata safe to use after a run; see [Git metadata under `agent`](#git-metadata-under-agent). |
 | `build` | Builds from read-only inputs | Writable scratch; add read-only inputs and writable outputs. No network. Requires an explicit memory limit and host support. |
-| `none` | Deliberately uncontained execution | Host access. Filesystem and network containment are disabled. |
+| `none` *(deprecated)* | Deliberately uncontained execution (scheduled for removal in `0.2.0`; run unsandboxed commands directly instead) | Host access. Filesystem and network containment are disabled. |
 
 ### Git metadata under `agent`
 
@@ -751,8 +757,13 @@ one script for `bash -e -c`.
   changed. The last line of the job summary says exactly what was done, and
   `setup.txt` in the artifact has the details. On a self-hosted runner the
   action changes nothing and runs only if `ukai-jail doctor` is ready.
+- **Copy-on-Write isolation (`isolate: true`).** On source builds, `isolate: true`
+  runs the workspace under `overlayfs`, exports a reviewed `overlay.patch`
+  artifact (scanned for secret leaks before upload), and supports `toolchains`
+  and opt-in TLS-only `registries` inputs.
 - **Afterwards.** What the agent wrote to the workspace is still there for
-  later steps: treat it as untrusted, and run its tests in the jail too.
+  later steps (unless `isolate: true` is set): treat it as untrusted, and run
+  its tests in the jail too.
 
 The step fails with the jail's exit status, and, with `fail-on`, when the
 run did not settle, processes could not be verified gone, or evidence has

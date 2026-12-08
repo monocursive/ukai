@@ -57,6 +57,9 @@ macro_rules! diag {
     };
 }
 
+pub mod app;
+#[allow(dead_code)]
+pub(crate) mod build_provenance;
 pub mod canonical;
 pub mod capability;
 pub mod cleanup;

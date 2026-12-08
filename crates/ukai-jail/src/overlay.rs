@@ -492,7 +492,8 @@ impl<'a> Collector<'a> {
         {
             let dir_mode = dir_meta.permissions().mode() & 0o777;
             if dir_mode & 0o700 != 0o700 {
-                let _ = fs::set_permissions(&upper_dir, fs::Permissions::from_mode(dir_mode | 0o700));
+                let _ =
+                    fs::set_permissions(&upper_dir, fs::Permissions::from_mode(dir_mode | 0o700));
             }
         }
 
@@ -541,7 +542,8 @@ impl<'a> Collector<'a> {
             }
 
             if upper_meta.file_type().is_dir() {
-                let child_lower_is_dir = lower_meta.as_ref().is_some_and(|m| m.file_type().is_dir());
+                let child_lower_is_dir =
+                    lower_meta.as_ref().is_some_and(|m| m.file_type().is_dir());
                 if !child_lower_is_dir {
                     // New directory (or replaced a non-directory in lower).
                     if let Some(lm) = lower_meta.as_ref() {
@@ -1132,7 +1134,11 @@ pub fn finalize_attempt(
         let lower_safe = has_real_dir_ancestors(&canonical_ws, Path::new(&change.path));
         let lower_path = canonical_ws.join(&change.path);
         let upper_path = upper_root.join(&change.path);
-        let section = render_change_patch(change, lower_safe.then_some(lower_path.as_path()), &upper_path);
+        let section = render_change_patch(
+            change,
+            lower_safe.then_some(lower_path.as_path()),
+            &upper_path,
+        );
         if patch.len().saturating_add(section.len()) > MAX_PATCH_BYTES {
             patch_truncated = true;
             let remaining = MAX_PATCH_BYTES.saturating_sub(patch.len());
@@ -1314,7 +1320,9 @@ fn render_change_patch(
             };
 
             let old_bin = old_bytes.as_deref().is_some_and(looks_binary)
-                || (change.kind != ChangeKind::Added && lower_path.is_some() && old_bytes.is_none());
+                || (change.kind != ChangeKind::Added
+                    && lower_path.is_some()
+                    && old_bytes.is_none());
             let new_bin = new_bytes.as_deref().is_some_and(looks_binary)
                 || (change.kind != ChangeKind::Deleted && new_bytes.is_none());
 
@@ -1368,7 +1376,10 @@ pub fn load_manifest(attempt_dir: &Path) -> Option<OverlayManifest> {
 ///
 /// # Errors
 /// Returns [`JailError`] when `attempt_id` is invalid or has no overlay manifest.
-pub fn resolve_attempt_by_id(data_dir: &Path, attempt_id: &str) -> Result<ResolvedOverlay, JailError> {
+pub fn resolve_attempt_by_id(
+    data_dir: &Path,
+    attempt_id: &str,
+) -> Result<ResolvedOverlay, JailError> {
     let attempts_dir = data_dir.join("attempts");
     if !attempt_id.starts_with("att_")
         || attempt_id.contains('/')
@@ -1587,6 +1598,7 @@ fn verify_no_symlink_ancestors(
 /// Inspects a live host directory that is about to be replaced wholesale by a
 /// file or symlink, collecting blocked descendants, sensitive descendants, and
 /// drift relative to `base_digests`.
+#[allow(clippy::too_many_arguments)]
 fn inspect_replaced_host_dir(
     rel_dir: &str,
     host_dir: &Path,
@@ -1604,14 +1616,12 @@ fn inspect_replaced_host_dir(
             format!("cannot inspect host directory {}: {e}", host_dir.display()),
         )
     })?;
-    let mut sorted: Vec<_> = entries
-        .collect::<io::Result<Vec<_>>>()
-        .map_err(|e| {
-            overlay_error(
-                ErrorCode::StateWriteFailed,
-                format!("cannot read host directory {}: {e}", host_dir.display()),
-            )
-        })?;
+    let mut sorted: Vec<_> = entries.collect::<io::Result<Vec<_>>>().map_err(|e| {
+        overlay_error(
+            ErrorCode::StateWriteFailed,
+            format!("cannot read host directory {}: {e}", host_dir.display()),
+        )
+    })?;
     sorted.sort_by_key(fs::DirEntry::file_name);
     for entry in sorted {
         *entries_seen += 1;
@@ -1789,13 +1799,14 @@ pub fn apply_attempt(
             skipped_blocked.push(change.path.clone());
             continue;
         }
-        let escaping_symlink = if change.entry == EntryKind::Symlink && change.kind != ChangeKind::Deleted {
-            fs::read_link(upper_root.join(&change.path))
-                .map(|target| symlink_escapes_workspace(&change.path, &target))
-                .unwrap_or(false)
-        } else {
-            false
-        };
+        let escaping_symlink =
+            if change.entry == EntryKind::Symlink && change.kind != ChangeKind::Deleted {
+                fs::read_link(upper_root.join(&change.path))
+                    .map(|target| symlink_escapes_workspace(&change.path, &target))
+                    .unwrap_or(false)
+            } else {
+                false
+            };
         if change.sensitive || is_sensitive_path(&change.path, escaping_symlink) {
             sensitive_set.insert(change.path.clone());
         }
@@ -2067,7 +2078,7 @@ pub fn apply_attempt(
     }
 
     // Apply exact directory modes deepest-first now that child writes are complete.
-    deferred_dir_modes.sort_by(|a, b| b.0.components().count().cmp(&a.0.components().count()));
+    deferred_dir_modes.sort_by_key(|a| std::cmp::Reverse(a.0.components().count()));
     for (dir_path, mode) in deferred_dir_modes {
         let _ = fs::set_permissions(&dir_path, fs::Permissions::from_mode(mode));
     }
@@ -2415,7 +2426,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            drift_err.message.contains("drifted") && drift_err.message.contains("sub/untracked.txt"),
+            drift_err.message.contains("drifted")
+                && drift_err.message.contains("sub/untracked.txt"),
             "{}",
             drift_err.message
         );
@@ -2504,14 +2516,21 @@ mod tests {
 
         let manifest = finalize_attempt(&att_dir, att_id, &ws).unwrap();
         // empty_dir (standalone dir) + locked/secret.txt (file) = 2 added
-        assert_eq!(manifest.added, 2, "standalone empty_dir must be counted: {manifest:?}");
+        assert_eq!(
+            manifest.added, 2,
+            "standalone empty_dir must be counted: {manifest:?}"
+        );
         let secret_change = manifest
             .changes
             .iter()
             .find(|c| c.path == "locked/secret.txt")
             .unwrap();
         assert_eq!(secret_change.mode, Some(0o000));
-        let locked_change = manifest.changes.iter().find(|c| c.path == "locked").unwrap();
+        let locked_change = manifest
+            .changes
+            .iter()
+            .find(|c| c.path == "locked")
+            .unwrap();
         assert_eq!(locked_change.mode, Some(0o000));
     }
 }

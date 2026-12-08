@@ -1,4 +1,8 @@
 //! A local writer and an independent launch owner around the jail's existing protocol.
+//!
+//! **Status: FROZEN (Milestone 2).** Retained in the workspace for contract and
+//! evidence compatibility (`cargo test --workspace`), but excluded from default
+//! builds (`default-members`) and release packages. See `FROZEN.md`.
 pub mod bundle;
 pub mod comparison;
 mod config;

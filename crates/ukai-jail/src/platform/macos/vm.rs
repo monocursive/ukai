@@ -233,6 +233,147 @@ pub fn status_guest(data_dir: &Path, json: bool) -> Result<String, JailError> {
     }
 }
 
+/// `ukai vm reset [--json]`: stop any running warm guest and remove stale
+/// runtime files under `<data_dir>/vm` without removing the installed VM image.
+///
+/// # Errors
+/// [`JailError`] if the running guest does not stop in time, or `<data_dir>/vm`
+/// is unsafe (e.g. a symlink) or cannot be cleaned.
+pub fn reset_guest(data_dir: &Path, json: bool) -> Result<String, JailError> {
+    let socket = control::control_socket(data_dir);
+    let mut stopped = false;
+    if control::is_listening(&socket) {
+        match control::control_round_trip(&socket, protocol::ToControl::Stop) {
+            Ok(protocol::FromControl::Stopping { .. }) => {
+                stopped = true;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while control::is_listening(&socket) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if control::is_listening(&socket) {
+                    return Err(JailError::new(
+                        ErrorCode::BackendUnavailable,
+                        ErrorStage::Reconciling,
+                        Remediation::Retry,
+                        "vm reset: warm guest did not stop within 5s (an attempt may still be live)",
+                    ));
+                }
+            }
+            Err(control::ControlError::Absent) => {}
+            Err(control::ControlError::Failed(error)) => {
+                return Err(JailError::new(
+                    ErrorCode::BackendUnavailable,
+                    ErrorStage::Reconciling,
+                    Remediation::Retry,
+                    format!("vm reset: {error}"),
+                ));
+            }
+            Ok(other) => {
+                return Err(JailError::new(
+                    ErrorCode::InternalError,
+                    ErrorStage::Reconciling,
+                    Remediation::InspectState,
+                    format!("vm reset: unexpected reply {other:?}"),
+                ));
+            }
+        }
+    }
+
+    let vm_dir = vm_runtime_dir(data_dir);
+    let removed = match std::fs::symlink_metadata(&vm_dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0usize,
+        Err(error) => {
+            return Err(JailError::new(
+                ErrorCode::UnsafeStatePath,
+                ErrorStage::Reconciling,
+                Remediation::InspectState,
+                format!("vm reset: {}: {error}", vm_dir.display()),
+            ));
+        }
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(JailError::new(
+                    ErrorCode::UnsafeStatePath,
+                    ErrorStage::Reconciling,
+                    Remediation::HostSetup,
+                    format!(
+                        "vm reset: {} is not a private directory (refusing to follow symlink or non-directory)",
+                        vm_dir.display()
+                    ),
+                ));
+            }
+            let entries = std::fs::read_dir(&vm_dir).map_err(|error| {
+                JailError::new(
+                    ErrorCode::UnsafeStatePath,
+                    ErrorStage::Reconciling,
+                    Remediation::InspectState,
+                    format!("vm reset: reading {}: {error}", vm_dir.display()),
+                )
+            })?;
+            let mut count = 0usize;
+            for entry in entries {
+                let entry = entry.map_err(|error| {
+                    JailError::new(
+                        ErrorCode::UnsafeStatePath,
+                        ErrorStage::Reconciling,
+                        Remediation::InspectState,
+                        format!("vm reset: entry in {}: {error}", vm_dir.display()),
+                    )
+                })?;
+                let path = entry.path();
+                let entry_meta = std::fs::symlink_metadata(&path).map_err(|error| {
+                    JailError::new(
+                        ErrorCode::UnsafeStatePath,
+                        ErrorStage::Reconciling,
+                        Remediation::InspectState,
+                        format!("vm reset: {}: {error}", path.display()),
+                    )
+                })?;
+                if entry_meta.file_type().is_dir() && !entry_meta.file_type().is_symlink() {
+                    std::fs::remove_dir_all(&path).map_err(|error| {
+                        JailError::new(
+                            ErrorCode::UnsafeStatePath,
+                            ErrorStage::Reconciling,
+                            Remediation::InspectState,
+                            format!("vm reset: removing {}: {error}", path.display()),
+                        )
+                    })?;
+                } else {
+                    std::fs::remove_file(&path).map_err(|error| {
+                        JailError::new(
+                            ErrorCode::UnsafeStatePath,
+                            ErrorStage::Reconciling,
+                            Remediation::InspectState,
+                            format!("vm reset: removing {}: {error}", path.display()),
+                        )
+                    })?;
+                }
+                count += 1;
+            }
+            count
+        }
+    };
+
+    if json {
+        Ok(serde_json::json!({
+            "vm": "reset",
+            "stopped": stopped,
+            "removed": removed,
+        })
+        .to_string())
+    } else if stopped {
+        Ok(format!(
+            "reset complete (stopped warm guest, removed {removed} runtime entry/entries); next run will boot fresh"
+        ))
+    } else if removed > 0 {
+        Ok(format!(
+            "reset complete (removed {removed} stale runtime entry/entries); next run will boot fresh"
+        ))
+    } else {
+        Ok("vm runtime state already clean".to_owned())
+    }
+}
+
 fn refused(message: impl Into<String>) -> JailError {
     JailError::new(
         ErrorCode::UnsupportedPlatform,
@@ -4197,4 +4338,44 @@ fn p2_vm_state_identity_is_the_mac_host_while_policy_identity_is_linux() {
         platform.owner_identity(),
         crate::platform::macos::owner_identity()
     );
+}
+
+#[cfg(test)]
+#[test]
+fn p4_reset_guest_clears_stale_runtime_state_and_refuses_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().canonicalize().unwrap();
+
+    // Absent runtime dir succeeds cleanly.
+    let clean = reset_guest(&data_dir, true).unwrap();
+    let clean_json: Value = serde_json::from_str(&clean).unwrap();
+    assert_eq!(clean_json["vm"], "reset");
+    assert_eq!(clean_json["stopped"], false);
+    assert_eq!(clean_json["removed"], 0);
+
+    // Stale files and boot directories are removed, sibling dirs untouched.
+    let vm_dir = vm_runtime_dir(&data_dir);
+    let sibling = data_dir.join("attempts");
+    std::fs::create_dir_all(vm_dir.join("boot-123")).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::write(vm_dir.join("serve.stderr"), b"old log").unwrap();
+    std::fs::write(vm_dir.join("boot-123").join("console.log"), b"boot").unwrap();
+    std::fs::write(sibling.join("keep.txt"), b"keep").unwrap();
+
+    let reset = reset_guest(&data_dir, true).unwrap();
+    let reset_json: Value = serde_json::from_str(&reset).unwrap();
+    assert_eq!(reset_json["removed"], 2);
+    assert_eq!(std::fs::read_dir(&vm_dir).unwrap().count(), 0);
+    assert_eq!(std::fs::read(sibling.join("keep.txt")).unwrap(), b"keep");
+
+    // A symlinked vm runtime dir is refused without touching its target.
+    std::fs::remove_dir(&vm_dir).unwrap();
+    let target = data_dir.join("target-dir");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("precious.txt"), b"stay").unwrap();
+    std::os::unix::fs::symlink(&target, &vm_dir).unwrap();
+
+    let err = reset_guest(&data_dir, false).unwrap_err();
+    assert_eq!(err.code, ErrorCode::UnsafeStatePath);
+    assert_eq!(std::fs::read(target.join("precious.txt")).unwrap(), b"stay");
 }

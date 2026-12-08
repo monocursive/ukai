@@ -1,0 +1,12 @@
+# AppArmor profile for Ukai's private bubblewrap helper on Ubuntu 24.04/26.04 LTS.
+# Grants unprivileged user namespaces exclusively to /usr/libexec/ukai/bwrap
+# without relaxing kernel.apparmor_restrict_unprivileged_userns system-wide.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile ukai-bwrap /usr/libexec/ukai/bwrap flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides.
+  include if exists <local/ukai-bwrap>
+}

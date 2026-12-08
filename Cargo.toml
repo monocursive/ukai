@@ -5,6 +5,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/ukai", "crates/ukai-jail", "crates/ukai-records", "crates/ukai-ledger", "crates/ukai-fixture", "crates/xtask"]
+# `ukai-ledger` is frozen at Milestone 2 and excluded from default builds/releases;
+# run `cargo test --workspace` or `-p ukai-ledger` to exercise it explicitly.
+default-members = ["crates/ukai", "crates/ukai-jail", "crates/ukai-records", "crates/ukai-fixture", "crates/xtask"]
 
 [workspace.package]
 version = "0.1.0"

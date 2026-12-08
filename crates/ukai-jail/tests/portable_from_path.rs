@@ -2294,6 +2294,14 @@ fn review_every_subcommand_is_a_verb() {
         assert!(cli::VERBS.contains(&name), "`{name}` is missing from VERBS");
         let argv: Vec<OsString> = ["ukai-jail", name].iter().map(OsString::from).collect();
         assert_eq!(cli::alias_argv(&argv), None, "{name}");
+        for alias in command.get_all_aliases() {
+            assert!(
+                cli::VERBS.contains(&alias),
+                "alias `{alias}` of `{name}` is missing from VERBS"
+            );
+            let argv: Vec<OsString> = ["ukai", alias].iter().map(OsString::from).collect();
+            assert_eq!(cli::alias_argv(&argv), None, "{alias}");
+        }
     }
     assert!(cli::VERBS.contains(&"help"));
 }

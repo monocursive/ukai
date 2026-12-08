@@ -13,10 +13,17 @@ implementation. We haven't set release dates.
 
 ## Available in the source today
 
-The `ukai-jail` CLI runs commands on Linux x86_64 and aarch64 with file and network
-policies, runtime limits, and a receipt for each attempt. It includes HTTP
-and SOCKS5 TCP proxying, optional HTTP(S) credential vaulting, event journals,
-`tail`, and permission proposals with `learn`.
+The unified `ukai` CLI (with `ukai-jail` kept as a 100% compatible alias) runs
+commands on Linux x86_64 and aarch64 with file and network policies, runtime
+limits, Copy-on-Write `--isolate` overlays (`diff`/`apply`/`discard`), pinned
+`--toolchain` / `--registry` presets, `init`/`allow` digest-pinned project
+requests, chokepoint telemetry by default (`--trace` opt-in), and a receipt for
+each attempt. Everyday aliases include `ukai auth ls|set|rm` (`credential`),
+`ukai log` (`tail`), `ukai state ls` (`state list`), and macOS
+`ukai vm status|stop|reset`. `--profile none` is deprecated and scheduled for
+removal in `0.2.0`. Ready-to-publish Homebrew (`crates/ukai-jail/dist/homebrew/ukai.rb`)
+and Debian `.deb` (`crates/ukai-jail/dist/deb/build_deb.sh`) templates live in
+the repository alongside the signed installer.
 
 Native Raspberry Pi validation covers the ARM64 syscall filters and observer.
 Host capabilities still decide which profiles can run: the tested Pi kernel
@@ -156,9 +163,14 @@ ARM64 microVM backend (`ukai-vm`):
   not macOS Mach-O binaries or Xcode SDKs. Fresh signed/notarized Phase 3 image
   qualification remains pending before public Mac release.
 
-## Available in source: durable records across runs
+## Frozen at Milestone 2: `ukai-ledger`
 
-The local `ukai-ledger` now reserves attempts, durably admits them
+`crates/ukai-ledger` is **frozen at Milestone 2** (see
+[`crates/ukai-ledger/FROZEN.md`](../crates/ukai-ledger/FROZEN.md)): excluded
+from default builds and release packages while its schemas, contract validator,
+and `--workspace` tests remain intact. Historical summary:
+
+The local `ukai-ledger` reserves attempts, durably admits them
 before execution, ingests the jail's source events and records settlement.
 It includes inspection, local consistency verification, orphan reconciliation,
 bounded opt-in output capture, paginated evidence queries for one run, and
@@ -210,16 +222,14 @@ Independent operator intents now have replay-safe effect decisions and protect
 pending effects from retention. Live tail follows bounded canonical fragments
 across rotation and writer restart without changing launch-owner authority.
 
-## In progress: place trusted-operator batch jobs
+## Archived: Elixir `fleet/` coordinator
 
-The Rust `ukai fleet` front door and separate Elixir coordinator now connect
-provisioned Linux workers, preserve request identities through retries, and route
-execution to the independent Rust launch owner. The
+The Elixir `fleet/` coordinator and former `ukai fleet` wrapper were **archived**
+at git tag `archive/fleet-v1` during Phase 4 single-binary consolidation;
+`crates/ukai` now builds the primary `ukai` sandbox CLI directly. The
 [two-node validation](specs/fleet-v1/evidence/2026-10-07-two-node/README.md)
-uses the VPS and Raspberry Pi. This source slice requires explicit private TLS
-configuration; membership provisioning and packaged installation remain work.
-Connected peers have operator authority over each other. It is not a managed
-team service or project authorization boundary.
+and [fleet-v1 specification](specs/fleet-v1/README.md) remain in the repository
+as historical record.
 
 ## Later: submit work to a team worker
 

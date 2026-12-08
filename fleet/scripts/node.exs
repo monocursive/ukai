@@ -1,6 +1,0 @@
-[path] = System.argv()
-config = UkaiFleet.Store.read!(UkaiFleet.Boot.private!(path))
-UkaiFleet.Boot.start(config)
-System.put_env("UKAI_FLEET_CONFIG", path)
-{:ok, _} = Application.ensure_all_started(:ukai_fleet)
-Process.sleep(:infinity)

@@ -657,7 +657,11 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
     );
 
     if let Some(req) = &approved_requests {
-        let req_regs = if agent_proxy { &req.registries[..] } else { &[] };
+        let req_regs = if agent_proxy {
+            &req.registries[..]
+        } else {
+            &[]
+        };
         push_tc_reg_layer(
             &mut layers,
             LayerOrigin::OperatorConfig("approved-project-requests".to_owned()),

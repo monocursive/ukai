@@ -13,7 +13,7 @@ rust_version = "1.98.1"
 
 # Cargo.lock, byte for byte
 [cargo_lock]
-sha256 = "47288365ab8109cd52370b0255962bc32ee3e8e95e5b39958dbc9d40bfa8bebd"
+sha256 = "1ed5f78c23c156f351b198b3ed488b931f07729c9c8dfff474a53c1d020aed11"
 packages = 194
 
 # The seccomp programs' digests, from docs/specs/jail-v1/evidence/seccomp-table-*.txt
@@ -1121,16 +1121,15 @@ file = "crates/ukai/Cargo.toml"
 sections = '''
 {
   "dependencies": {
-    "clap": {
-      "features": [
-        "derive"
-      ],
-      "workspace": true
-    },
+    "ukai-jail": {
+      "path": "../ukai-jail"
+    }
+  },
+  "dev-dependencies": {
     "serde_json": {
       "workspace": true
     },
-    "ukai-records": {
+    "tempfile": {
       "workspace": true
     }
   }

@@ -365,6 +365,42 @@ fn check_replaceable(stat: &anchored::Stat, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Lists stored credential ids beneath `<config_dir>/credentials/`, sorted
+/// lexicographically. Never reads or prints any credential value.
+///
+/// # Errors
+/// Why the credentials directory cannot be trusted or read.
+pub fn list(config_dir: &Path) -> Result<Vec<String>, String> {
+    let Some((directory, walked)) = open_directory(config_dir, false)? else {
+        return Ok(Vec::new());
+    };
+    let entries = std::fs::read_dir(&walked)
+        .map_err(|error| refuse(format!("{}: {error}", walked.display())))?;
+    let euid = crate::state::effective_uid();
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| refuse(format!("{}: {error}", walked.display())))?;
+        let os_name = entry.file_name();
+        let Some(name_str) = os_name.to_str() else {
+            continue;
+        };
+        if !crate::launch_profile::valid_credential_id(name_str) {
+            continue;
+        }
+        let Ok(component) = Name::new(name_str.as_bytes()) else {
+            continue;
+        };
+        let Ok(stat) = directory.stat_at(&component) else {
+            continue;
+        };
+        if stat.kind == Kind::Regular && stat.uid == euid && stat.nlink == 1 {
+            ids.push(name_str.to_owned());
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
 /// Removes `<config_dir>/credentials/<id>`. Returns the path removed.
 ///
 /// # Errors
@@ -615,6 +651,23 @@ mod tests {
             remove(&config, "api")
                 .unwrap_err()
                 .contains("no credential")
+        );
+    }
+
+    #[test]
+    fn list_returns_sorted_valid_credential_ids_only() {
+        let (_dir, config) = config();
+        assert_eq!(list(&config).unwrap(), Vec::<String>::new());
+        set(&config, "zeta", b"secret-z", false).unwrap();
+        set(&config, "alpha", b"secret-a", false).unwrap();
+        // Stray temp dotfile and symlink are ignored by list.
+        std::fs::write(config.join(DIRECTORY).join(".temp.tmp"), b"ignored").unwrap();
+        let target = config.parent().unwrap().join("elsewhere");
+        std::fs::write(&target, b"ignored").unwrap();
+        std::os::unix::fs::symlink(&target, config.join(DIRECTORY).join("link-id")).unwrap();
+        assert_eq!(
+            list(&config).unwrap(),
+            vec!["alpha".to_owned(), "zeta".to_owned()]
         );
     }
 }

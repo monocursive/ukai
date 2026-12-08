@@ -189,3 +189,15 @@ archive/signature rejection. They do not establish public release availability.
 The Pi host used for ARM64 validation lacks memory cgroups. Its default `build`
 profile requires a memory ceiling and refuses before execution; `tool` and
 `agent` validation must not be presented as support for that profile.
+
+## Additional local packaging templates
+
+- **Installer alias:** Both the root `install.sh` and `crates/ukai-jail/dist/install.sh`
+  maintain a `ukai -> ukai-jail` symlink beside the installed binary so `ukai`
+  works immediately alongside the `ukai-jail` compatibility name.
+- **Homebrew tap:** Ready-to-publish formula template in
+  [homebrew/ukai.rb](homebrew/ukai.rb) ([homebrew/README.md](homebrew/README.md)).
+- **Debian / Ubuntu `.deb`:** Local package builder in
+  [deb/build_deb.sh](deb/build_deb.sh) ([deb/README.md](deb/README.md)) installing
+  `/usr/bin/ukai`, `/usr/bin/ukai-jail -> ukai`, optional `/usr/libexec/ukai/bwrap`,
+  and the scoped Ubuntu 24.04/26.04 AppArmor profile `/etc/apparmor.d/ukai-bwrap`.

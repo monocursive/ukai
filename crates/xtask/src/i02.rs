@@ -38,13 +38,11 @@ pub const FORBIDDEN: &[&str] = &[
 ];
 
 /// The execution core (§4, §15 row I02): the crates that run, contain or
-/// record an attempt. `ukai-jail` and `ukai-ledger` are the ones §4 names;
-/// `ukai-records` is compiled into both, so a vendor name or protocol
-/// dependency there is in both. `ukai`, the fleet operator's command line,
-/// is not in the core: it neither runs nor records an attempt, and the fleet
-/// it drives is outside it (§4: "`fleet/` is outside Cargo"). The fixture
-/// and `xtask` are test and repository tooling.
-pub const EXECUTION_CORE: &[&str] = &["ukai-records", "ukai-jail", "ukai-ledger"];
+/// record an attempt. `ukai`, `ukai-jail` and `ukai-ledger` are the binaries
+/// (with `ukai` delegating directly to `ukai-jail`); `ukai-records` is compiled
+/// into all of them, so a vendor name or protocol dependency there reaches the
+/// core. The fixture and `xtask` are test and repository tooling.
+pub const EXECUTION_CORE: &[&str] = &["ukai-records", "ukai-jail", "ukai", "ukai-ledger"];
 
 /// The roots the scan covers, relative to the repository root: each core
 /// crate's `src`, its manifest and its build script. A root may be a
@@ -380,6 +378,7 @@ mod tests {
                     "uuid",
                 ],
             ),
+            ("ukai", &["ukai-jail"]),
             (
                 "ukai-ledger",
                 &[

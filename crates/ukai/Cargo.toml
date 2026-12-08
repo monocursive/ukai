@@ -1,6 +1,6 @@
 [package]
 name = "ukai"
-description = "The local command line for trusted fleet operators."
+description = "Zero-secret-exposure sandbox for coding agents and command-line tools."
 edition.workspace = true
 version.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,8 @@ publish = false
 workspace = true
 
 [dependencies]
-clap = { workspace = true, features = ["derive"] }
-ukai-records.workspace = true
+ukai-jail = { path = "../ukai-jail" }
+
+[dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true

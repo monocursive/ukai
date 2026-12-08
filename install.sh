@@ -298,9 +298,20 @@ EOF
     mv -f "$notice" "$prefix/${package_name}.LICENSES.txt"
     mv -f "$record" "$prefix/${package_name}.release"
     mv -f "$staged" "$prefix/${package_name}"
+    if [ "$package_name" = ukai-jail ]; then
+        if [ ! -e "$prefix/ukai" ] && [ ! -L "$prefix/ukai" ]; then
+            ln -s ukai-jail "$prefix/ukai"
+        elif [ -L "$prefix/ukai" ] && [ "$(readlink "$prefix/ukai")" = ukai-jail ]; then
+            ln -sf ukai-jail "$prefix/ukai"
+        fi
+    fi
     "$prefix/${package_name}" version
     printf 'Installed release %s in %s. Add that directory to PATH if needed.\n' "$version" "$prefix"
-    printf '\nCheck host support: %s/%s doctor --profile tool\n' "$prefix" "$package_name"
+    if [ "$package_name" = ukai-jail ]; then
+        printf '\nCheck host support: %s/ukai doctor --profile tool\n' "$prefix"
+    else
+        printf '\nCheck host support: %s/%s doctor --profile tool\n' "$prefix" "$package_name"
+    fi
     case ":${PATH:-}:" in
         *":$prefix:"*) ;;
         *) printf 'Add this directory to PATH: export PATH="%s:%s"\n' "$prefix" "\$PATH" ;;
