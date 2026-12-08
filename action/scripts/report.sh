@@ -21,7 +21,7 @@ set_fact sysctl_after "$after"
 summary_ok=false
 if [ -n "$attempt" ]; then
     source_dir=$UKAI_DATA_DIR/attempts/$attempt
-    for file in jail.json policy.json trace.ndjson; do
+    for file in jail.json policy.json trace.ndjson overlay.json overlay.patch; do
         [ ! -f "$source_dir/$file" ] || cp -- "$source_dir/$file" "$artifact/$file"
     done
     if jail tail --summary --attempt "$attempt" > "$artifact/summary.txt" &&
@@ -74,6 +74,7 @@ fence_for() {
 
 if [ "$(get_fact mode)" = launch ]; then what="launch $UKAI_ACTION_LAUNCH"; else what="profile $UKAI_ACTION_PROFILE"; fi
 summary_md=$dir/summary.md
+ov_sha=
 {
     printf '### ukai-jail (%s)\n\n' "$what"
     if [ "$summary_ok" = true ]; then
@@ -88,6 +89,31 @@ summary_md=$dir/summary.md
         printf 'ukai-jail did not run: the setup or doctor step failed; `setup.txt` and `doctor.json` in the artifact say why.\n\n'
     fi
     printf '%s\n' "$host_line"
+    if [ -f "$artifact/overlay.json" ]; then
+        ov_status='' ov_sha='' ov_added=0 ov_mod=0 ov_del=0 ov_blocked='' ov_sensitive=''
+        while IFS='=' read -r k v; do
+            case "$k" in
+                status) ov_status=$v ;;
+                patch_sha256) ov_sha=$v ;;
+                added) ov_added=$v ;;
+                modified) ov_mod=$v ;;
+                deleted) ov_del=$v ;;
+                blocked) ov_blocked=$v ;;
+                sensitive) ov_sensitive=$v ;;
+            esac
+        done < <(python3 -I "$FACTS_PY" overlay "$artifact/overlay.json" 2>/dev/null || true)
+        if [ -n "$ov_status" ]; then
+            printf '\n#### Isolated workspace overlay\n\n'
+            # shellcheck disable=SC2016 # Markdown backticks, not an expansion
+            printf -- '- Status: `%s` (+%s ~%s -%s)\n' "$ov_status" "$ov_added" "$ov_mod" "$ov_del"
+            # shellcheck disable=SC2016 # Markdown backticks, not an expansion
+            [ -z "$ov_sha" ] || printf -- '- Patch digest: `%s` (`overlay.patch` in artifact)\n' "$ov_sha"
+            # shellcheck disable=SC2016 # Markdown backticks, not an expansion
+            [ -z "$ov_blocked" ] || printf -- '- **Blocked paths (never auto-applied):** `%s`\n' "$ov_blocked"
+            # shellcheck disable=SC2016 # Markdown backticks, not an expansion
+            [ -z "$ov_sensitive" ] || printf -- '- **Sensitive paths touched:** `%s`\n' "$ov_sensitive"
+        fi
+    fi
 } > "$summary_md"
 
 comment_md=
@@ -141,6 +167,10 @@ if [ "$summary_ok" = true ]; then
     set_output summary-json "$artifact/summary.json"
 fi
 [ ! -f "$artifact/jail.json" ] || set_output receipt "$artifact/jail.json"
+if [ -f "$artifact/overlay.patch" ]; then
+    set_output patch-path "$artifact/overlay.patch"
+fi
+[ -z "$ov_sha" ] || set_output patch-sha256 "$ov_sha"
 set_output attempt-id "$attempt"
 set_output settled "$settled"
 set_output artifact-dir "$artifact"

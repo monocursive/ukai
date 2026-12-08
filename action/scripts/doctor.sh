@@ -14,6 +14,9 @@ if [ "$(get_fact mode)" = launch ]; then
 else
     plan=(--profile "$UKAI_ACTION_PROFILE")
 fi
+if [ "${UKAI_ACTION_ISOLATE:-false}" = true ]; then
+    plan+=(--isolate)
+fi
 status=0
 jail doctor "${plan[@]}" --workspace "$workspace" --json < /dev/null > "$dir/doctor.json" || status=$?
 if ready=$(python3 -I "$FACTS_PY" doctor "$dir/doctor.json"); then
