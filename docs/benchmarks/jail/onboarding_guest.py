@@ -371,7 +371,7 @@ def main():
         workspace = home / 'onboarding-project'
         workspace.mkdir()
         run('git-init', ['git', 'init', '-q', workspace])
-        run('true', [binary, 'run', '--workspace', workspace, '--', '/usr/bin/true'])
+        run('true', [binary, 'run', '--workspace', workspace, '--observe', 'on', '--', '/usr/bin/true'])
         receipt('true')
         agent_dir = home / '.opencode/bin'
         agent_dir.mkdir(parents=True)

@@ -950,11 +950,10 @@ fn run_beside(foreign: Foreign, args: &[&str], target: &[&str]) -> Beside {
     if args.first() == Some(&"doctor") {
         // 0.2.0 defaults to observe=off; opt into observe=on so doctor
         // exercises both the host probe and closed_set_observation requirement.
-        fs::write(
-            dir.join("config/config.toml"),
-            "[jail.observation]\nmode = \"on\"\n",
-        )
-        .expect("config.toml");
+        let config = dir.join("config/config.toml");
+        fs::write(&config, "[jail.observation]\nmode = \"on\"\n").expect("config.toml");
+        fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .expect("0600 config.toml");
     }
     if args.first() == Some(&"run") {
         argv.push("--receipt".into());

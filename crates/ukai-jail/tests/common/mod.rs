@@ -49,11 +49,13 @@ pub fn private_tempdir() -> TempDir {
 pub fn enable_existing_and_root(config_dir: &std::path::Path) {
     std::fs::create_dir_all(config_dir).expect("create config dir");
     std::fs::set_permissions(config_dir, Permissions::from_mode(0o700)).expect("0700 config dir");
+    let path = config_dir.join("config.toml");
     std::fs::write(
-        config_dir.join("config.toml"),
+        &path,
         "[jail.filesystem]\nprotected_coverage = \"existing_and_root\"\n",
     )
     .expect("write config.toml");
+    std::fs::set_permissions(&path, Permissions::from_mode(0o600)).expect("0600 config.toml");
 }
 
 // ---------------------------------------------------------------------------
