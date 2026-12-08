@@ -73,9 +73,6 @@ pub mod sys;
 pub mod tracer;
 #[cfg(target_os = "linux")]
 pub mod unixpeer;
-// The uncontained `none` boundary (§9.3)
-#[cfg(target_os = "linux")]
-pub mod uncontained;
 #[cfg(target_os = "linux")]
 mod verdict;
 #[cfg(target_os = "linux")]

@@ -365,28 +365,13 @@ pub fn resolve_learning_plan(ctx: &Context, args: &PolicyArgs) -> Result<Plan, J
 fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Plan, JailError> {
     let from_path = args.selection.from_path;
     // J12 §3.1: `--from-path` resolves a launch name, and derives argv and
-    // grants, which the uncontained profile has nothing to bound.
-    if from_path {
-        if args.selection.launch.is_none() {
-            return Err(usage("--from-path", "--from-path needs --launch NAME"));
-        }
-        if args.selection.profile.as_deref() == Some("none") {
-            return Err(usage(
-                "--from-path",
-                "--from-path refuses --profile none: the uncontained profile grants nothing \
-                 for it to derive",
-            ));
-        }
+    // grants.
+    if from_path && args.selection.launch.is_none() {
+        return Err(usage("--from-path", "--from-path needs --launch NAME"));
     }
     let config_dir = state::config_dir(&ctx.env_settings, ctx.home.as_deref())?;
     let data_dir = state::data_dir(&ctx.env_settings, ctx.home.as_deref())?;
-    // Audit 6 F1: a `--profile none` child sees the whole host, so every
-    // trusted file that predates the end of the last uncontained run could
-    // have been written by that child, and none can be dated while such a run
-    // is live. The markers sit in both directories, which are chosen
-    // independently: a run sharing either sees them.
-    let epoch = state::uncontained_epoch(&[&data_dir, &config_dir])?;
-    let mut launch = read_launch_profile(ctx, args, &config_dir, &epoch)?;
+    let mut launch = read_launch_profile(ctx, args, &config_dir)?;
     // J12 §3.2: with `--from-path` and no `--workspace`, the repository top
     // level; outside a repository, a refusal, never a guess.
     let workspace = if from_path && args.selection.workspace.is_none() {
@@ -402,10 +387,10 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
     }
 
     // 1. Operator config, then the selected profile.
-    let operator = read_operator_config(&config_dir, &epoch)?;
+    let operator = read_operator_config(&config_dir)?;
     let operator_jail = operator.jail.clone().unwrap_or_default();
     let selection = select_profile(args, &operator_jail, launch.as_ref())?;
-    let base = select_base(ctx, args, &config_dir, &epoch, selection)?;
+    let base = select_base(ctx, args, &config_dir, selection)?;
     let profile = base.profile;
     if let Some(launch) = &launch {
         check_launch_base(args, &operator_jail, profile, launch)?;
@@ -413,10 +398,8 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
     // J12 §3.2 step 3 (decision 2): on every contained run, and wherever
     // `--from-path` discovered the workspace. `explain` and `doctor` inspect
     // a plan and do not refuse it (§8 item 5); `doctor` reports it.
-    let home_workspace = profile
-        .is_contained()
-        .then(|| from_path::home_workspace(ctx, &workspace, args.selection.workspace.is_some()))
-        .flatten();
+    let home_workspace =
+        from_path::home_workspace(ctx, &workspace, args.selection.workspace.is_some());
     let home_workspace = match home_workspace {
         Some(home) if purpose.executing || from_path => return Err(home.refusal()),
         Some(home) if purpose.report_home_workspace => Some(home),
@@ -475,7 +458,6 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
     // and operator-owned per-repo approvals/grants under <config>/repos/.
     let (project_narrow_layer, project_requests) = project_file_parts(&workspace)?;
     let repo_approval_path = crate::repo_approval::approval_path(&config_dir, &workspace);
-    refuse_stale_trusted_file(&repo_approval_path, &epoch, "repos")?;
     let repo_approval = read_operator_file(&repo_approval_path, "repos")?
         .map(|text| crate::repo_approval::parse_approval_file(&text))
         .transpose()?;
@@ -592,7 +574,7 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
         }
     }
     let path_env;
-    let discovery_ctx = if profile.is_contained() && !all_toolchains.is_empty() {
+    let discovery_ctx = if !all_toolchains.is_empty() {
         path_env = (ctx.env_lookup)("PATH");
         let rustup_home =
             (ctx.env_lookup)("RUSTUP_HOME").map(|b| PathBuf::from(OsString::from_vec(b)));
@@ -701,7 +683,7 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
     // then 3 to 5 read from standard input. An attached run gets its own
     // default wall (§7, decision 8), which any operator layer still sets.
     let run_terminal = crate::terminal::decide(
-        operator_jail.terminal != Some(crate::terminal::Choice::Detach) && profile.is_contained(),
+        operator_jail.terminal != Some(crate::terminal::Choice::Detach),
         &crate::terminal::Facts::measure(),
     );
     let terminal = if purpose.terminal == Some(crate::terminal::Choice::Auto) {
@@ -813,10 +795,10 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
         resolved.amend(from_path::program_provenance(program), |_| Ok(()))?;
     }
     if !operator_jail.commands.is_empty() {
-        apply_command_rules(&mut resolved, &operator_jail.commands, profile)?;
+        apply_command_rules(&mut resolved, &operator_jail.commands)?;
     }
     if purpose.learning {
-        enable_learning(&mut resolved, profile)?;
+        enable_learning(&mut resolved)?;
     }
     // J14 §3.7: an attached terminal enters the snapshot, so the digest
     // names it; a detached run's snapshot is unchanged.
@@ -1067,11 +1049,7 @@ fn check_record_bounds_in(
     }
     let bound = cleanup::RECEIPT_WRITE_MAX;
     let envelope = pretty_len(&policy_envelope(plan)?);
-    let mount_table = if plan.profile().is_contained() {
-        MOUNT_TABLE_BYTES_MAX
-    } else {
-        0
-    };
+    let mount_table = MOUNT_TABLE_BYTES_MAX;
     let receipt = pretty_len(&start.receipt(Phase::Refused))
         .saturating_add(mount_table)
         .saturating_add(RECEIPT_RESERVE);
@@ -1143,7 +1121,7 @@ fn check_applied_bounds(
         )
     };
     let mut projected = record.clone();
-    apply_boundary(&mut projected, boundary, plan.profile());
+    apply_boundary(&mut projected, boundary);
     if let Some(applied) = applied {
         projected.applied = applied.clone();
     }
@@ -1170,22 +1148,15 @@ fn check_applied_bounds(
 /// through a no-follow walk; its content is what the snapshot records.
 ///
 /// # Errors
-/// The launch profile's refusal, or [`ErrorCode::UnsafeConfigPath`] for one
-/// an uncontained run's child could have written.
+/// The launch profile's refusal.
 fn read_launch_profile(
     ctx: &Context,
     args: &PolicyArgs,
     config_dir: &Path,
-    epoch: &state::UncontainedEpoch,
 ) -> Result<Option<launch_profile::LaunchProfile>, JailError> {
     let Some(name) = &args.selection.launch else {
         return Ok(None);
     };
-    refuse_stale_trusted_file(
-        &launch_profile::launch_directory(config_dir).join(format!("{name}.toml")),
-        epoch,
-        "--launch",
-    )?;
     launch_profile::load(config_dir, name, ctx.home.as_deref()).map(Some)
 }
 
@@ -1194,12 +1165,8 @@ fn read_launch_profile(
 ///
 /// # Errors
 /// The read's and the parser's refusals.
-fn read_operator_config(
-    config_dir: &Path,
-    epoch: &state::UncontainedEpoch,
-) -> Result<config::OperatorConfig, JailError> {
+fn read_operator_config(config_dir: &Path) -> Result<config::OperatorConfig, JailError> {
     let config_path = config_dir.join("config.toml");
-    refuse_stale_trusted_file(&config_path, epoch, "config")?;
     match read_operator_file(&config_path, "config")? {
         Some(text) => config::parse_operator_config(&text),
         None => Ok(config::OperatorConfig::default()),
@@ -1213,7 +1180,7 @@ fn read_operator_config(
 ///
 /// # Errors
 /// [`ErrorCode::PolicyWidening`] at `jail.profile` for a `config.toml` that
-/// selects `none`.
+/// selects the removed `none` profile.
 fn select_profile(
     args: &PolicyArgs,
     operator_jail: &config::JailSection,
@@ -1225,19 +1192,13 @@ fn select_profile(
             operator_jail.profile.as_deref(),
         ) {
             (Some(cli), _) => cli.to_owned(),
-            // §6.1: `--profile none` is the only way to select `none`; files
-            // and environment cannot select it. `config.toml` is a defaults
-            // file, so a `none` written there would drop the operator onto the
-            // uncontained profile without the explicit act the clause
-            // demands, and it refuses instead, as a profile file's
-            // `extends = "none"` does.
-            (None, Some("none")) => {
+            (None, Some(configured)) if ProfileName::is_removed_none(configured) => {
                 return Err(JailError::new(
                     ErrorCode::PolicyWidening,
                     ErrorStage::Resolving,
                     Remediation::Configuration,
-                    "config.toml may not select the `none` profile; pass `--profile none` \
-                     explicitly"
+                    "the `none` profile was removed in 0.2.0; run commands directly when no \
+                     sandbox is needed"
                         .to_owned(),
                 )
                 .with_key_path("jail.profile"));
@@ -1266,15 +1227,21 @@ struct Base {
 ///
 /// # Errors
 /// The profile file's refusals, [`ErrorCode::InvalidConfig`] for a base that
-/// is not built in, and [`ErrorCode::PolicyWidening`] at `extends` for a file
-/// that extends `none`.
+/// is not built in (including the removed `none` profile), and
+/// [`ErrorCode::PolicyWidening`] at `extends` for a file that extends `none`.
 fn select_base(
     ctx: &Context,
     args: &PolicyArgs,
     config_dir: &Path,
-    epoch: &state::UncontainedEpoch,
     selection: String,
 ) -> Result<Base, JailError> {
+    if ProfileName::is_removed_none(&selection) {
+        return Err(usage(
+            "--profile",
+            "the `none` profile was removed in 0.2.0; run commands directly when no sandbox is \
+             needed",
+        ));
+    }
     if let Some(profile) = ProfileName::parse(&selection) {
         return Ok(Base {
             profile,
@@ -1293,26 +1260,26 @@ fn select_base(
     } else {
         absolutize(config_dir, Path::new(&selection))
     };
-    refuse_stale_trusted_file(&path, epoch, "--profile")?;
     let text = read_operator_file(&path, "--profile")?
         .ok_or_else(|| usage("--profile", format!("{} does not exist", path.display())))?;
     let file = config::parse_policy_file(&text)?;
+    if ProfileName::is_removed_none(&file.extends) {
+        return Err(JailError::new(
+            ErrorCode::PolicyWidening,
+            ErrorStage::Resolving,
+            Remediation::Configuration,
+            "the `none` profile was removed in 0.2.0; a profile file may only extend `agent`, \
+             `tool`, or `build`"
+                .to_owned(),
+        )
+        .with_key_path("extends"));
+    }
     let profile = ProfileName::parse(&file.extends).ok_or_else(|| {
         usage(
             "extends",
             format!("`{}` is not a built-in profile", file.extends),
         )
     })?;
-    if profile == ProfileName::None {
-        // §6.1: `--profile none` is the only way to select `none`.
-        return Err(JailError::new(
-            ErrorCode::PolicyWidening,
-            ErrorStage::Resolving,
-            Remediation::Configuration,
-            "a profile file may not extend `none`".to_owned(),
-        )
-        .with_key_path("extends"));
-    }
     let mut delta = config::delta_from_sections(
         "",
         &file.filesystem,
@@ -1534,10 +1501,9 @@ fn translation_prefixes(host: Option<config::JailHostSection>) -> Result<Vec<Str
 fn apply_command_rules(
     resolved: &mut Resolved,
     rules: &crate::commands::Rules,
-    profile: ProfileName,
 ) -> Result<(), JailError> {
     rules.compile().map_err(|e| usage("jail.commands", e))?;
-    if resolved.snapshot.platform != crate::records::Os::Linux || profile == ProfileName::None {
+    if resolved.snapshot.platform != crate::records::Os::Linux {
         return Err(usage(
             "jail.commands",
             "command rules require contained Linux execution with --trace or --observe on",
@@ -1583,8 +1549,8 @@ fn apply_command_rules(
 /// # Errors
 /// [`ErrorCode::InvalidConfig`] at `learn` where learning cannot run: it
 /// needs a contained Linux run with the real observer on.
-fn enable_learning(resolved: &mut Resolved, profile: ProfileName) -> Result<(), JailError> {
-    if profile == ProfileName::None || resolved.snapshot.platform != crate::records::Os::Linux {
+fn enable_learning(resolved: &mut Resolved) -> Result<(), JailError> {
+    if resolved.snapshot.platform != crate::records::Os::Linux {
         return Err(usage(
             "learn",
             "learning requires a contained Linux run with the real observer",
@@ -1784,114 +1750,6 @@ fn operator_owned(metadata: &std::fs::Metadata) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Security 2026-09-29 (audit 6 F1): refuses a trusted file an uncontained
-/// (`--profile none`) run's child could have written.
-///
-/// An uncontained child shares the operator's uid and the whole filesystem,
-/// so it can create `config.toml`, a launch profile or a `--profile FILE`
-/// policy with every identity `read_operator_file` checks (operator uid,
-/// 0600, one link) — the audit-5 C2 creation variant. The guard that refused
-/// `none` while trusted files exist cannot see files that do not exist yet,
-/// so the markers close the remaining direction ([`state::UncontainedRun`]):
-/// while any uncontained run is live (or ended without settling) no trusted
-/// file can be dated and each refuses; once settled, every trusted file must
-/// carry a ctime newer than the settled marker's, which the supervisor
-/// writes after that run's tree is gone. An operator who just ran `none`
-/// re-saves (or removes) their files; a child-planted file cannot re-save
-/// itself from inside a contained run, where the config directory is
-/// unreachable.
-///
-/// What this cannot see (jail-v2 §3.2): a child that left something behind
-/// that re-saves the file later — a line in a shell rc file, a crontab
-/// entry, a `systemd --user` timer — dates it after the marker. The child
-/// was the operator for the run's duration; the markers only bound what it
-/// wrote directly. A child that deletes the live marker itself is detected
-/// while the run is live ([`state::UncontainedRun::verify_live`]): the
-/// marker is rewritten and the settled marker then records the loss, which
-/// makes every trusted file refuse until the operator checks the
-/// configuration and clears it (audit 2026-10-15 M1); the interval between
-/// the deletion and the next supervision poll remains, as detection, not a
-/// promise. A marker whose inode could not be pinned at arming reads the
-/// same way — a loss the run could not verify is not dated across either.
-///
-/// Absent files are not this guard's business (their absence is reported by
-/// the readers); an unreadable ctime on an existing file fails closed.
-///
-/// # Errors
-/// Returns [`ErrorCode::UnsafeConfigPath`] when the file exists while an
-/// uncontained run is live, or its ctime does not postdate the settled
-/// marker.
-fn refuse_stale_trusted_file(
-    path: &Path,
-    epoch: &state::UncontainedEpoch,
-    key: &str,
-) -> Result<(), JailError> {
-    if epoch.live.is_empty() && epoch.settled.is_none() && epoch.undatable.is_none() {
-        return Ok(());
-    }
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(usage(key, format!("{}: {error}", path.display()))),
-    };
-    if epoch.undatable.is_some() {
-        let marker = epoch
-            .undatable
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("uncontained.epoch"));
-        return Err(JailError::new(
-            ErrorCode::UnsafeConfigPath,
-            ErrorStage::Resolving,
-            Remediation::Configuration,
-            format!(
-                "{} cannot be trusted: an uncontained (`--profile none`) run's live marker was \
-                 deleted or could not be verified while that run was live ({}), so no file \
-                 can be dated across it. Check the trusted configuration, then remove {}",
-                path.display(),
-                marker.display(),
-                marker.display()
-            ),
-        )
-        .with_key_path(key));
-    }
-    let refused = |message: String| {
-        JailError::new(
-            ErrorCode::UnsafeConfigPath,
-            ErrorStage::Resolving,
-            Remediation::Configuration,
-            message,
-        )
-        .with_key_path(key)
-    };
-    if let Some(live) = epoch.live.first() {
-        let settled = live.parent().map_or_else(
-            || PathBuf::from("uncontained.epoch"),
-            state::uncontained_settled_path,
-        );
-        return Err(refused(format!(
-            "{} cannot be trusted while an uncontained (`--profile none`) run is live or \
-             ended without settling ({}); its child could write it. If no such run is \
-             active, check the trusted configuration, then `touch {}` and remove {}; \
-             each file must then be re-saved to be trusted again",
-            path.display(),
-            live.display(),
-            settled.display(),
-            live.display()
-        )));
-    }
-    let changed = state::ctime_of(&metadata)
-        .ok_or_else(|| usage(key, format!("{}: ctime is out of range", path.display())))?;
-    if epoch.settled.is_some_and(|settled| changed <= settled) {
-        return Err(refused(format!(
-            "{} predates the last uncontained (`--profile none`) run on this host; \
-             an uncontained child could have written it. Re-save it (touch it) or \
-             remove it",
-            path.display()
-        )));
-    }
-    Ok(())
-}
-
 // P02.9
 /// The key path of a launch-layer grant (`credentials`) under the project
 /// file's `[jail]` table, when there is one. A file that is not TOML is left
@@ -2002,12 +1860,7 @@ pub fn doctor(ctx: &Context, args: &DoctorArgs) -> Result<DoctorReport, JailErro
                     .is_none()
                     .then_some(plan.workspace.as_path()),
             )?;
-            let profile = read_launch_profile(
-                ctx,
-                &args.policy(),
-                &plan.config_dir,
-                &state::uncontained_epoch(&[&plan.data_dir, &plan.config_dir])?,
-            )?;
+            let profile = read_launch_profile(ctx, &args.policy(), &plan.config_dir)?;
             let (hints, one_of) = profile
                 .map(|profile| (profile.hints, profile.credentials_one_of))
                 .unwrap_or_default();
@@ -2225,14 +2078,6 @@ fn first_unsatisfied(
             Remediation::Unsupported,
             "execution is not implemented for this platform".to_owned(),
         ),
-        // A restriction `none` cannot apply is the policy's to drop.
-        crate::capability::REASON_NOT_APPLIED_BY_NONE => (
-            ErrorCode::MissingCapability,
-            Remediation::Configuration,
-            format!(
-                "the uncontained profile cannot apply `{requirement}`; a contained profile can"
-            ),
-        ),
         // Neither tier answers owner loss: native macOS has no kernel-owned
         // tree end, and the VM tier's guest wall is a deadline, not an
         // owner-loss bound. No actionable VM fallback exists merely by
@@ -2378,18 +2223,11 @@ fn run_with(
 /// either via explicit `--vm` or automatic default selection on macOS (the
 /// only platform whose host state identity is macOS while its guest policy
 /// identity is Linux).
+#[cfg(target_os = "macos")]
 fn is_macos_vm(ctx: &Context, args: &RunArgs) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        args.requests_vm()
-            || (ctx.platform.state_identity().os == crate::records::Os::Macos
-                && ctx.platform.identity().os == crate::records::Os::Linux)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (ctx, args);
-        false
-    }
+    args.requests_vm()
+        || (ctx.platform.state_identity().os == crate::records::Os::Macos
+            && ctx.platform.identity().os == crate::records::Os::Linux)
 }
 
 /// The §8.2 preparation budget for one run. The VM tier's first run pays a
@@ -2463,18 +2301,6 @@ fn run_inner(
         },
     )?;
     let request = plan_request(&plan);
-    // J18 (jail-macos.md §6): valid syntax can request a guarantee this
-    // backend cannot provide. `none` has no contained guest boundary, so
-    // this is a pre-exec guarantee refusal (125), not a usage error (2).
-    if is_macos_vm(ctx, args) && plan.resolved.snapshot.profile == ProfileName::None {
-        return Err(JailError::new(
-            ErrorCode::UnsupportedPlatform,
-            ErrorStage::Resolving,
-            Remediation::Unsupported,
-            "--vm refuses --profile none: the VM tier runs a contained profile in the guest",
-        )
-        .with_key_path("--vm"));
-    }
     // J12 §3.3: under `--from-path` the operator's words follow the resolved
     // program (and an `env` expansion's interpreter); that is the argv the
     // digest covers and the launcher executes.
@@ -2614,7 +2440,7 @@ fn check_isolation(args: &RunArgs, plan: &Plan) -> Result<(), JailError> {
     // Audit 4 B1: the config directory holds the trusted, widening
     // `config.toml`, read on every run.
     check_config_isolation(plan, &roots)?;
-    check_binary_isolation(plan, &roots)?;
+    check_binary_isolation(&roots)?;
     validate_receipt_path(args, plan, &roots)
 }
 
@@ -2824,12 +2650,8 @@ fn remove_managed_scratch(
     })
 }
 
-fn apply_boundary(record: &mut AttemptRecord, boundary: &BoundaryIdentity, profile: ProfileName) {
-    record.containment = if profile.is_contained() {
-        Containment::Enforced
-    } else {
-        Containment::None
-    };
+fn apply_boundary(record: &mut AttemptRecord, boundary: &BoundaryIdentity) {
+    record.containment = Containment::Enforced;
     record.lifetime = Lifetime {
         boundary: boundary.boundary.as_str().to_owned(),
         native: boundary.native.clone(),
@@ -3069,10 +2891,7 @@ fn check_launch_isolation(plan: &Plan, roots: &ChildRoots) -> Result<(), JailErr
 }
 
 /// Executable code must not be replaceable through a writable child root.
-fn check_binary_isolation(plan: &Plan, roots: &ChildRoots) -> Result<(), JailError> {
-    if plan.profile() == ProfileName::None {
-        return Ok(());
-    }
+fn check_binary_isolation(roots: &ChildRoots) -> Result<(), JailError> {
     let mut binaries = vec![std::env::current_exe().map_err(|e| usage("binaries", e.to_string()))?];
     #[cfg(target_os = "linux")]
     if let Ok(path) = crate::platform::linux::platform::resolved_bwrap() {
@@ -3124,32 +2943,6 @@ fn check_binary_isolation(plan: &Plan, roots: &ChildRoots) -> Result<(), JailErr
 /// the workspace, the scratch root or any host grant, or reaches it through
 /// a bind alias.
 fn check_config_isolation(plan: &Plan, roots: &ChildRoots) -> Result<(), JailError> {
-    if plan.profile() == ProfileName::None {
-        let mut trusted = Vec::new();
-        let config = plan.config_dir.join("config.toml");
-        if config.symlink_metadata().is_ok() {
-            trusted.push(config);
-        }
-        match std::fs::read_dir(launch_profile::launch_directory(&plan.config_dir)) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry.map_err(|e| usage("UKAI_CONFIG_DIR", e.to_string()))?;
-                    if entry.path().extension().is_some_and(|ext| ext == "toml") {
-                        trusted.push(entry.path());
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(usage("UKAI_CONFIG_DIR", e.to_string())),
-        }
-        if !trusted.is_empty() {
-            return Err(JailError::new(ErrorCode::UnsafeConfigPath, ErrorStage::Resolving,
-                Remediation::Configuration, format!(
-                    "an uncontained child can change trusted configuration: {}; move it aside or run contained",
-                    trusted.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
-                )).with_key_path("UKAI_CONFIG_DIR"));
-        }
-    }
     check_isolated(
         &roots.visible,
         &plan.config_dir,
@@ -3625,18 +3418,12 @@ fn finish_control(control: Option<&mut ControlSink>) -> u64 {
     control.map_or(0, |control| control.finish(CONTROL_DRAIN))
 }
 
-fn pending_applied(plan: &Plan) -> Applied {
-    let mode = if plan.profile().is_contained() {
-        // Nothing has been applied yet.
-        "pending"
-    } else {
-        // §13.2 and the receipt schema: a `none` receipt always says `host`.
-        NetworkMode::Host.as_str()
-    };
+fn pending_applied() -> Applied {
     Applied {
         filesystem: None,
         network: AppliedNetwork {
-            mode: mode.to_owned(),
+            // Nothing has been applied yet.
+            mode: "pending".to_owned(),
             mechanism: None,
             allowed_hosts: Vec::new(),
             tls_only: Vec::new(),
@@ -5740,123 +5527,6 @@ mod tests {
         assert!(journal.take_new_loss().is_none());
     }
 
-    /// Audit 2026-10-15 M1: an epoch whose settled marker recorded a lost
-    /// live marker refuses every existing trusted file outright.
-    #[test]
-    fn a_trusted_file_refuses_when_the_epoch_is_undatable() {
-        let dir = tempfile::tempdir().unwrap();
-        let trusted = dir.path().join("config.toml");
-        std::fs::write(&trusted, b"trusted").unwrap();
-        let mut epoch = state::UncontainedEpoch::default();
-        assert!(refuse_stale_trusted_file(&trusted, &epoch, "config").is_ok());
-        epoch.undatable = Some(dir.path().join("uncontained.epoch"));
-        let error = refuse_stale_trusted_file(&trusted, &epoch, "config").unwrap_err();
-        assert!(
-            error.message.contains("cannot be trusted"),
-            "{}",
-            error.message
-        );
-        // An absent file is still the reader's business, not this guard's.
-        epoch.undatable = Some(dir.path().join("uncontained.epoch"));
-        assert!(
-            refuse_stale_trusted_file(&dir.path().join("absent.toml"), &epoch, "config").is_ok()
-        );
-    }
-
-    #[test]
-    fn a_trusted_file_that_predates_the_uncontained_epoch_refuses() {
-        let dir = tempfile::tempdir().unwrap();
-        let trusted = dir.path().join("config.toml");
-        std::fs::write(&trusted, "[jail]\n").unwrap();
-        // No markers yet: the file is trusted as before.
-        let none = state::uncontained_epoch(&[dir.path()]).unwrap();
-        assert!(refuse_stale_trusted_file(&trusted, &none, "config").is_ok());
-        // A settled marker written after the file: the file could have come
-        // from that run's child, so it refuses with the remediation.
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        std::fs::write(state::uncontained_settled_path(dir.path()), b"settled 0\n").unwrap();
-        let epoch = state::uncontained_epoch(&[dir.path()]).unwrap();
-        assert!(epoch.settled.is_some() && epoch.live.is_empty());
-        let error = refuse_stale_trusted_file(&trusted, &epoch, "config").unwrap_err();
-        assert_eq!(error.code, crate::records::ErrorCode::UnsafeConfigPath);
-        assert!(error.message.contains("predates the last uncontained"));
-        // A file the operator re-saves after the epoch is trusted again.
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        std::fs::write(&trusted, "[jail]\n").unwrap();
-        assert!(refuse_stale_trusted_file(&trusted, &epoch, "config").is_ok());
-        // An absent file is none of this guard's business.
-        assert!(
-            refuse_stale_trusted_file(&dir.path().join("absent.toml"), &epoch, "config").is_ok()
-        );
-    }
-
-    /// Audit 2026-10-08 mutation-B07 guard: the settled-marker comparison
-    /// is `<=`, not `<`. A file whose ctime equals the settled marker's
-    /// was written no later than the settle itself — the same clock, one
-    /// tick — so it refuses exactly like one that predates it; only a
-    /// strictly newer ctime is the operator's re-save and is trusted.
-    #[test]
-    fn a_trusted_file_with_the_settled_marker_s_ctime_refuses() {
-        let dir = tempfile::tempdir().unwrap();
-        let trusted = dir.path().join("config.toml");
-        std::fs::write(&trusted, "[jail]\n").unwrap();
-        let metadata = std::fs::symlink_metadata(&trusted).unwrap();
-        let changed = state::ctime_of(&metadata).expect("a readable ctime");
-        let epoch = |settled| state::UncontainedEpoch {
-            settled: Some(settled),
-            live: Vec::new(),
-            undatable: None,
-        };
-        let error = refuse_stale_trusted_file(&trusted, &epoch(changed), "config").unwrap_err();
-        assert_eq!(error.code, crate::records::ErrorCode::UnsafeConfigPath);
-        assert!(
-            error.message.contains("predates the last uncontained"),
-            "{error:?}"
-        );
-        let older = changed
-            .checked_sub(std::time::Duration::from_nanos(1))
-            .unwrap();
-        assert!(
-            refuse_stale_trusted_file(&trusted, &epoch(older), "config").is_ok(),
-            "a ctime strictly after the settle is the operator's own re-save"
-        );
-    }
-
-    /// Review of audit 6 F1: while an uncontained run is live — or ended
-    /// without settling — no trusted file can be dated, however new, so a
-    /// concurrent contained run refuses every one that exists; the markers
-    /// are read from both directories, which are chosen independently.
-    #[test]
-    fn a_live_uncontained_run_in_either_marker_directory_refuses_every_trusted_file() {
-        let data = tempfile::tempdir().unwrap();
-        let config = tempfile::tempdir().unwrap();
-        let trusted = config.path().join("config.toml");
-        std::fs::write(&trusted, "[jail]\n").unwrap();
-        for (live_in, other) in [(config.path(), data.path()), (data.path(), config.path())] {
-            let live = live_in.join("uncontained.att_other.live");
-            std::fs::write(&live, b"live\n").unwrap();
-            // Re-saved after the marker, and still refused: a live run can
-            // write at any moment.
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            std::fs::write(&trusted, "[jail]\n").unwrap();
-            let epoch = state::uncontained_epoch(&[other, live_in]).unwrap();
-            assert_eq!(epoch.live, vec![live.clone()]);
-            let error = refuse_stale_trusted_file(&trusted, &epoch, "config").unwrap_err();
-            assert_eq!(error.code, crate::records::ErrorCode::UnsafeConfigPath);
-            assert!(
-                error.message.contains("is live or ended without settling"),
-                "{error:?}"
-            );
-            // Absent trusted files still resolve: a contained run without
-            // operator configuration is unaffected.
-            assert!(
-                refuse_stale_trusted_file(&config.path().join("absent.toml"), &epoch, "config")
-                    .is_ok()
-            );
-            std::fs::remove_file(&live).unwrap();
-        }
-    }
-
     /// A trace sink whose terminal drain loses what it held.
     struct DrainFailure {
         loss: Option<trace::Loss>,
@@ -6801,18 +6471,6 @@ mod tests {
             (ErrorCode::UnsupportedPlatform, Remediation::Unsupported)
         );
         assert_eq!(message, "execution is not implemented for this platform");
-        let (code, remediation, message) = refusal(&[capability(
-            CapabilityStatus::Unsupported,
-            Some(crate::capability::REASON_NOT_APPLIED_BY_NONE),
-        )]);
-        assert_eq!(
-            (code, remediation),
-            (ErrorCode::MissingCapability, Remediation::Configuration)
-        );
-        assert!(
-            message.contains("uncontained profile cannot apply"),
-            "{message}"
-        );
         let (code, remediation, message) =
             refusal(&[capability(CapabilityStatus::Unavailable, Some("no_cgroup"))]);
         assert_eq!(
@@ -7096,25 +6754,6 @@ mod tests {
         assert_eq!(GATE_WAIT, Duration::from_secs(60));
         assert_eq!(PREPARE_BUDGET, Duration::from_secs(30));
         assert_eq!(TREE_BUDGET, Duration::from_secs(5));
-    }
-
-    #[test]
-    fn a_none_profile_receipt_is_unprotected_before_anything_is_applied() {
-        let applied = pending_applied(&Plan {
-            resolved: minimal_resolved(ProfileName::None),
-            workspace: PathBuf::from("/work"),
-            config_dir: PathBuf::from("/config"),
-            data_dir: PathBuf::from("/data"),
-            quiet: false,
-            program: None,
-            guest_program: None,
-            home_workspace: None,
-            run_terminal: crate::terminal::Decision::Detached(None),
-            terminal: crate::terminal::Decision::Detached(None),
-        });
-        assert_eq!(applied.network.mode, "host");
-        assert!(applied.filesystem.is_none());
-        assert!(applied.syscalls.is_none());
     }
 
     // Security 2026-09-27 (audit 3 A2): the launch directory is operator

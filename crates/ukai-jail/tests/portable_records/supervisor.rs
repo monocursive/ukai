@@ -42,11 +42,14 @@ struct Script {
 }
 
 impl Script {
-    /// `none`'s boundary, reporting the script's events and then a clean
+    /// A contained boundary, reporting the script's events and then a clean
     /// exit, with the tree verified empty.
     fn platform(self) -> sim::ScriptedPlatform {
-        let mut platform = sim::ScriptedPlatform::new("records simulation", sim::cgroup_boundary())
-            .events(self.events);
+        let mut boundary = sim::namespace_boundary();
+        boundary.process = sim::cgroup_boundary().process;
+        let mut platform =
+            sim::ScriptedPlatform::new("records simulation", boundary).events(self.events);
+        platform.applied = Some(sim::contained_applied("none"));
         platform.calls.stops = self.stops;
         platform
     }
@@ -234,7 +237,7 @@ mod d3 {
         let wet = fixture.gc(false);
 
         // The managed claim: `--attempt-id` with a gate that releases it.
-        let policy = fixture.run_args(&["--profile", "none"]).policy;
+        let policy = fixture.run_args(&["--profile", "tool"]).policy;
         let digest = supervisor::resolve_plan(&fixture.context(Script::default()), &policy)
             .unwrap_or_else(|error| panic!("the plan resolves: {error}"))
             .resolved
@@ -254,7 +257,7 @@ mod d3 {
         let gate = reader.into_raw_fd().to_string();
         let args = fixture.run_args(&[
             "--profile",
-            "none",
+            "tool",
             "--attempt-id",
             RESERVED,
             "--gate-fd",
@@ -317,7 +320,7 @@ mod d3 {
                 events: vec![RunEvent::ExecConfirmed, RunEvent::TargetExited { code: 0 }],
                 ..Script::default()
             },
-            &["--profile", "none"],
+            &["--profile", "tool"],
         );
         assert_eq!(
             settled.exit_code,
@@ -737,7 +740,7 @@ mod d5 {
             script,
             &[
                 "--profile",
-                "none",
+                "tool",
                 "--evidence",
                 "strict",
                 "--limit",

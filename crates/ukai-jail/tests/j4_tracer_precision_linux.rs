@@ -674,11 +674,6 @@ fn j4_o2_eintr_is_counted_through_the_product_tool() {
     eintr_through_the_product("tool");
 }
 
-#[test]
-fn j4_o2_eintr_is_counted_through_the_product_none() {
-    eintr_through_the_product("none");
-}
-
 /// O-1 through the product, with the shrink-only in-flight seam: the lost
 /// count is exactly the covered calls made while the parked open held the
 /// slot — the reads made meanwhile are outside the closed set and are not
@@ -739,11 +734,6 @@ fn inflight_through_the_product(profile: &str) {
 #[test]
 fn j4_o1_inflight_loss_counts_only_covered_calls_through_the_product_tool() {
     inflight_through_the_product("tool");
-}
-
-#[test]
-fn j4_o1_inflight_loss_counts_only_covered_calls_through_the_product_none() {
-    inflight_through_the_product("none");
 }
 
 // ===========================================================================
@@ -897,11 +887,6 @@ fn leader_exec_through_the_product(profile: &str) {
 #[test]
 fn j4_w3_a_non_leader_exec_invents_no_result_through_the_product_tool() {
     leader_exec_through_the_product("tool");
-}
-
-#[test]
-fn j4_w3_a_non_leader_exec_invents_no_result_through_the_product_none() {
-    leader_exec_through_the_product("none");
 }
 
 /// A child's own notification listener, refused a slot. A thread's open

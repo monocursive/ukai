@@ -983,44 +983,6 @@ print(json.dumps(out))
     }
 }
 
-/// Attempted, live, by the `none` child: `io_uring_setup`. Verdict: it
-/// succeeds — `none` installs no containment filter (§9.3), which is the
-/// documented io_uring exclusion `none` retains: the ring is neither refused
-/// nor observed. The contrast with the contained profiles above is what a
-/// deleted `none` filter-suppression would break (a filter would make this
-/// `EPERM`). The observation half — that a ring's submitted operations are
-/// never traced — is the closed-set table's own test
-/// (`j4_closed_set_linux`); this asserts only the enforcement exclusion.
-#[test]
-fn s04_none_installs_no_io_uring_filter() {
-    let (jail, _) = match none_case("on") {
-        Some(pair) => pair,
-        None => return,
-    };
-    const SCRIPT: &str = r#"
-import ctypes, errno, json, os
-libc = ctypes.CDLL(None, use_errno=True)
-libc.syscall.restype = ctypes.c_long
-params = (ctypes.c_ubyte * 120)()
-ctypes.set_errno(0)
-r = libc.syscall(425, 8, ctypes.byref(params))  # io_uring_setup(8, params)
-out = {"ret": r, "errno": None if r >= 0 else errno.errorcode.get(ctypes.get_errno(), str(ctypes.get_errno()))}
-if r >= 0:
-    os.close(r)
-print(json.dumps(out))
-"#;
-    let run = jail.target(py(SCRIPT)).run().unwrap();
-    assert_eq!(run.code(), Some(0), "stderr: {}", run.stderr_text());
-    let out = py_out(&run);
-    assert!(
-        out["ret"].as_i64().unwrap() >= 0,
-        "none refused io_uring_setup ({out}); it installs no filter"
-    );
-    let receipt = common::settled(&run);
-    assert_eq!(receipt["child_protection"], "unprotected", "{receipt:#}");
-    assert_eq!(receipt["applied"]["syscalls"], Value::Null, "{receipt:#}");
-}
-
 /// A newly set-up io_uring ring, or a skip note when the host refuses one.
 fn io_uring_ring() -> std::os::fd::OwnedFd {
     use std::os::fd::FromRawFd as _;
@@ -1412,121 +1374,6 @@ fn n05_nested_sandbox_ipc_is_allowed() {
 }
 
 // ===========================================================================
-// R06: a detected escaped descendant loses integrity and retains state
-// (§15 R06, SECOND sentence; §9.3)
-// ===========================================================================
-
-/// This test proves R06's SECOND sentence — "Detected descendant escape loses
-/// integrity and retains state" — NOT the third. The third sentence ("an
-/// unobserved migrated descendant is not certified dead by registered-boundary
-/// verification") cannot be produced as a deterministic live fixture on the
-/// stock host: with observation off the subreaper + zombie-cgroup checks
-/// detect every escape (so nothing is "unobserved"), and the genuinely-unseen
-/// case §9.3 names is a race the design declines to promise to catch. The
-/// third sentence is recorded as a limit in the acceptance map, proved by the
-/// registered-boundary scope label on the verified path
-/// (`conformance_j3_none.rs::r05_clean_none_evidence_stays_unprotected`,
-/// `::none_gate_closed_refuses_after_a_verified_teardown`, and the unit test
-/// `uncontained.rs::a_clean_none_tree_is_empty_only_in_the_registered_scope`).
-///
-/// Attempted, live, `none` with observation off: the target forks a descendant
-/// that migrates itself into a sibling cgroup the jail did not register and
-/// survives; the target then exits cleanly. Verdict: the escape is DETECTED
-/// (subreaper + membership check), so `tree_empty` is never set true and the
-/// run never settles; integrity is `lost`, the target's own clean exit is
-/// preserved from its own wait fact, and state is retained. The enforcement
-/// point is the escape detection in `uncontained.rs`: deleting the escaped-
-/// membership arms makes the empty leaf falsely certify the survivor dead
-/// (the run exits 0/verified instead of 1/lost — verified RED on the host).
-#[test]
-fn r06_a_detected_escaped_descendant_loses_integrity_and_retains_state() {
-    let (jail, _) = match none_case("off") {
-        Some(pair) => pair,
-        None => return,
-    };
-    let destination = Destination::new("r06-descendant");
-    let moved = jail.root().join("moved");
-    // The target forks a descendant, which waits for the go-ahead, migrates
-    // into the sibling cgroup, records its pid and lives on; the target then
-    // exits 0 without waiting for it.
-    let code = format!(
-        "import os, time\n\
-         r, w = os.pipe()\n\
-         if os.fork() == 0:\n\
-         \x20   os.close(w)\n\
-         \x20   null = os.open('/dev/null', os.O_RDWR)\n\
-         \x20   for fd in (0, 1, 2): os.dup2(null, fd)\n\
-         \x20   os.read(r, 1)\n\
-         \x20   open({dest:?}, 'w').write('0')\n\
-         \x20   open({moved:?}, 'w').write(str(os.getpid()))\n\
-         \x20   time.sleep(60)\n\
-         \x20   os._exit(0)\n\
-         os.close(r)\n\
-         os._exit(0)\n",
-        dest = destination.path.join("cgroup.procs").to_str().unwrap(),
-        moved = moved.to_str().unwrap(),
-    );
-    let run = jail
-        .target([PYTHON, "-c", &code])
-        .run()
-        .expect("the jail runs");
-    common::assert_run_records(&run);
-    assert_eq!(run.code(), Some(1), "stderr: {}", run.stderr_text());
-    assert!(moved.exists(), "the descendant never migrated");
-    let receipt = common::last_receipt(&run);
-    // The detected escape loses integrity: no settlement, no tree-empty,
-    // integrity lost, registered-boundary scope.
-    assert_ne!(
-        receipt["phase"], "settled",
-        "an empty leaf settled: {receipt:#}"
-    );
-    assert_eq!(
-        receipt["lifetime"]["tree_empty"],
-        Value::Null,
-        "{receipt:#}"
-    );
-    assert_eq!(receipt["lifetime"]["integrity"], "lost", "{receipt:#}");
-    assert_eq!(
-        receipt["lifetime"]["verification_scope"], "registered_boundary",
-        "{receipt:#}"
-    );
-    // The target's own clean exit stays its own independent fact.
-    assert_eq!(receipt["outcome"]["kind"], "exited", "{receipt:#}");
-    assert_eq!(receipt["outcome"]["code"], 0, "{receipt:#}");
-    assert!(run.control_kind("settled").is_empty());
-    // State is retained (not cleaned) for an integrity loss.
-    assert_ne!(receipt["state_cleanup"], "complete", "{receipt:#}");
-    // R06.5: the detected escape retains its state — the registered leaf is
-    // kept, and it is the pinned inode (not a look-alike). `none` stages no
-    // vendor state (it refuses `--launch`), so there is no vendor state on
-    // this path; vendor-state retention on an integrity loss is a
-    // contained-profile concern, proved by
-    // `portable_launch::rm11_a_teardown_that_lost_integrity_retains_vendor_state_and_says_why`.
-    // Enforcement: `uncontained.rs` `self.leaf.retain()` on a detected loss;
-    // removing it lets the leaf be cleaned and this assertion reddens.
-    let leaf = &receipt["lifetime"]["native"]["details"]["execution_cgroup"];
-    let leaf_path = PathBuf::from(leaf["path"].as_str().expect("a leaf path"));
-    let leaf_inode = leaf["inode"].as_u64().expect("a leaf inode");
-    let meta = std::fs::metadata(&leaf_path)
-        .unwrap_or_else(|e| panic!("the registered leaf was not retained: {e}: {leaf_path:?}"));
-    assert_eq!(
-        meta.ino(),
-        leaf_inode,
-        "the retained leaf is not the pinned one: {leaf_path:?}"
-    );
-    // Clean up the retained empty leaf this attempt left, by pinned inode only.
-    remove_empty_leaf(&leaf_path, leaf_inode);
-}
-
-/// Remove an empty cgroup this attempt left, only when the directory at
-/// `path` is still the pinned `inode` (never a look-alike another run made).
-fn remove_empty_leaf(path: &Path, inode: u64) {
-    if std::fs::metadata(path).is_ok_and(|m| m.ino() == inode) {
-        let _ = std::fs::remove_dir(path);
-    }
-}
-
-// ===========================================================================
 // R03: a wall deadline is enforced under trace transport pressure (§15 R03;
 // §13.3 "Disk sync runs independently of the supervision loop"). The gap
 // (rev-A H7): the mapped R03 tests cover neither a wall while the trace
@@ -1744,23 +1591,27 @@ fn assert_recognisable_prefix(run: &Run) {
 // manufactures the loss the tracer already records.
 // ===========================================================================
 
-/// A `none` run (observation on, best-effort) whose target is the fixture
+/// A `tool` run (observation on, best-effort) whose target is the fixture
 /// performing one covered `mkdir` on a uniquely-marked path. The tracer seam
 /// `env_var` is set to that marker, so it fires on this call and never on the
 /// observer capability probe (whose paths do not contain it). Returns the
 /// settled receipt (best-effort degrades rather than stopping).
 fn o03_run(env_var: &str) -> Option<Value> {
     const MARKER: &str = "o03-marked-target";
-    let (jail, _) = none_case("on")?;
-    let dir = jail.root().join(MARKER);
+    if !common::live() {
+        return None;
+    }
+    let c = case("tool");
+    let dir = c.workspace.join(MARKER);
     let argv = vec![
-        harness::fixture_path().into_os_string(),
+        c.fixture.into_os_string(),
         OsString::from("mkdir"),
         dir.into_os_string(),
     ];
-    let run = jail
+    let run = c
+        .jail
         .env(env_var, MARKER)
-        .args(["--evidence", "best-effort"])
+        .args(["--observe", "on", "--evidence", "best-effort"])
         .target(argv)
         .run()
         .expect("the jail runs");
@@ -2052,192 +1903,15 @@ fn assert_no_tracing(profile: &str, out: &Value) {
 /// a build that upgraded `none` to protected reddens the `unprotected`
 /// assertion. R05 is about the ABSENCE of assurance, so the test asserts the
 /// product does not falsely claim to have detected the forgery.
-#[test]
-fn r05_forging_records_mid_run_is_outside_local_evidence_assurance() {
-    if !none_live() {
-        return;
-    }
-    let jail = Jail::new().expect("a private harness");
-    let workspace = jail.root().join("workspace");
-    std::fs::create_dir(&workspace).expect("the workspace");
-    let data = jail.data_dir();
-    // none, observation on, NO --trace-fd: the trace goes to the local
-    // trace.ndjson sink (opened at prepare time), so it exists mid-run and the
-    // child forges the file the run really keeps, not a decoy the run ignores.
-    let jail = jail
-        .arg("run")
-        .args(["--profile", "none", "--observe", "on", "--workspace"])
-        .arg(&workspace)
-        .receipt();
-    // The same-uid child recovers the attempt directory (a host path it can
-    // see under `none`) and overwrites all three live record files — asserting
-    // each existed first — then lives long enough for the supervisor to keep
-    // running past the forgery.
-    let code = format!(
-        "import glob, os, time\n\
-         d = glob.glob({data:?} + '/attempts/*/')[0]\n\
-         forged = []\n\
-         for name, body in [('jail.json', '{{\"forged\":\"receipt\"}}'), \
-             ('trace.ndjson', '{{\"forged\":\"trace\"}}\\n'), \
-             ('jail-state.json', '{{\"forged\":\"state\"}}')]:\n\
-         \x20   p = os.path.join(d, name)\n\
-         \x20   existed = os.path.exists(p)\n\
-         \x20   open(p, 'w').write(body)\n\
-         \x20   forged.append('%s:%s' % (name, existed))\n\
-         print('FORGED ' + ' '.join(forged))\n\
-         time.sleep(0.3)\n",
-        data = data.to_str().unwrap(),
-    );
-    let run = jail
-        .target([PYTHON, "-c", &code])
-        .run()
-        .expect("the jail runs");
-    assert_eq!(run.code(), Some(0), "stderr: {}", run.stderr_text());
-    // Every forged record existed before the child overwrote it — the forgery
-    // hit the files the run actually keeps, not decoys.
-    let forged = run
-        .stdout_text()
-        .lines()
-        .find(|line| line.starts_with("FORGED "))
-        .unwrap_or_else(|| panic!("the child did not forge: {}", run.stdout_text()))
-        .to_owned();
-    for name in [
-        "jail.json:True",
-        "trace.ndjson:True",
-        "jail-state.json:True",
-    ] {
-        assert!(
-            forged.contains(name),
-            "a forged record did not exist before the forge (a decoy, not a live record): {forged}"
-        );
-    }
-    // The run's own outcome is exactly what it would be without the forgery.
-    let receipt = run
-        .receipt_phase("settled")
-        .unwrap_or_else(|| panic!("no settled receipt: {}", run.stderr_text()));
-    assert_eq!(receipt["outcome"]["kind"], "exited", "{receipt:#}");
-    assert_eq!(receipt["outcome"]["code"], 0, "{receipt:#}");
-    assert_eq!(receipt["lifetime"]["integrity"], "verified", "{receipt:#}");
-    // ...and the records still make no protection claim.
-    assert_eq!(receipt["containment"], "none", "{receipt:#}");
-    assert_eq!(receipt["child_protection"], "unprotected", "{receipt:#}");
-    // Nothing in the product claims to have detected the tampering: R05 is
-    // about the absence of assurance, not detection.
-    assert!(
-        run.receipt_errors().is_empty(),
-        "the product raised an error over same-uid tampering it cannot detect: {:?}",
-        run.receipt_errors()
-    );
-    let errors = receipt["errors"].as_array().cloned().unwrap_or_default();
-    assert!(
-        errors.is_empty(),
-        "the settled receipt claims to have detected the forgery: {errors:#?}"
-    );
-}
-
-// ===========================================================================
-// X06.5 / R05.4: the supervisor's own /proc is closed to a same-uid peer
-// (§15 X06, R05; §9.3). J5-B1 review F4: without hardening, a `none` child can
-// reopen /proc/<supervisor>/fd/<trace,control> and inject into the operator's
-// live streams, read the supervisor's environ, and ptrace-seize it — host Yama
-// is the only lock. The product now makes the supervisor non-dumpable
-// (main.rs PR_SET_DUMPABLE 0), which closes /proc/<pid>/{fd,environ,mem} and
-// makes ptrace fail by the kernel's dumpable check, independent of Yama.
-// ===========================================================================
-
-/// From inside `none` (where the supervisor is a reachable ancestor) the
-/// same-uid target cannot open the supervisor's `/proc/<pid>/environ` or
-/// `/proc/<pid>/fd/<n>` (its live trace/control channels), nor `ptrace`-seize
-/// it: every attempt fails `EACCES`/`EPERM`. From inside `tool` the supervisor
-/// is outside the child's pid namespace and not addressable at all. The lock
-/// is the kernel's dumpable check (`PR_SET_DUMPABLE 0` in main.rs), not host
-/// Yama — which a peer can waive with `PR_SET_PTRACER`; the reviewer confirmed
-/// the failures hold with a supervisor Yama exception (M5) applied. Enforcement
-/// point: the `PR_SET_DUMPABLE 0` hunk in main.rs; removing it lets the child
-/// read the supervisor's environ and fd and inject into the live streams
-/// (verified RED on the host).
+/// From inside `tool` the supervisor is outside the child's pid namespace
+/// and not addressable at all.
 #[test]
 fn r05_the_supervisors_own_proc_is_closed_to_a_same_uid_peer() {
-    if !none_live() {
+    if !common::live() || !common::python() {
         return;
     }
-    // The child finds the supervisor (comm ukai-jail up the PPid chain), reads
-    // the trace/control fd numbers from its cmdline, and tries to open its
-    // environ and those fds and to ptrace-seize it.
-    const CODE: &str = r#"
-import os, ctypes, json, platform
-libc = ctypes.CDLL(None, use_errno=True)
-SYS_PTRACE = __NR_ptrace__
-libc.syscall.restype = ctypes.c_long
-def comm(p):
-    try: return open('/proc/%d/comm' % p).read().strip()
-    except OSError: return '?'
-def ppid(p):
-    return int(open('/proc/%d/stat' % p).read().split(') ')[1].split()[1])
-p = os.getppid(); sup = None
-while p > 1:
-    if comm(p) == 'ukai-jail':
-        sup = p; break
-    p = ppid(p)
-out = {'sup': sup}
-def attempt(fn):
-    try: fn(); return 'ok'
-    except OSError as e: return e.errno
-out['environ'] = attempt(lambda: open('/proc/%d/environ' % sup, 'rb').read())
-out['fd_dir'] = attempt(lambda: os.listdir('/proc/%d/fd' % sup))
-argv = open('/proc/%d/cmdline' % sup, 'rb').read().split(b'\0')
-for flag in (b'--trace-fd', b'--control-fd'):
-    if flag in argv:
-        n = int(argv[argv.index(flag) + 1])
-        out[flag.decode()] = attempt(lambda: os.close(os.open('/proc/%d/fd/%d' % (sup, n), os.O_WRONLY)))
-ctypes.set_errno(0)
-r = libc.syscall(SYS_PTRACE, 0x4206, sup, 0, 0)  # ptrace(PTRACE_SEIZE, sup)
-out['ptrace'] = 'ok' if r >= 0 else ctypes.get_errno()
-print(json.dumps(out))
-"#;
-    // none: the supervisor is reachable, and every access to its /proc fails.
-    let (jail, _) = none_case("on").expect("none precondition already checked");
-    let run = jail.target(py(CODE)).run().expect("the jail runs");
-    assert_eq!(run.code(), Some(0), "none: {}", run.stderr_text());
-    let out = py_out(&run);
-    assert!(
-        out["sup"].as_i64().is_some(),
-        "none: the supervisor was not found up the ancestor chain: {out}"
-    );
-    // environ and the fd directory are closed (EACCES); the trace/control
-    // channels cannot be reopened; ptrace cannot seize the supervisor.
-    assert_eq!(
-        out["environ"],
-        i64::from(libc::EACCES),
-        "none: environ readable: {out}"
-    );
-    assert_eq!(
-        out["fd_dir"],
-        i64::from(libc::EACCES),
-        "none: fd dir readable: {out}"
-    );
-    for flag in ["--trace-fd", "--control-fd"] {
-        if let Some(errno) = out[flag].as_i64() {
-            assert_eq!(
-                errno,
-                i64::from(libc::EACCES),
-                "none: {flag} reopened: {out}"
-            );
-        } else {
-            panic!("none: {flag} channel was written, not refused: {out}");
-        }
-    }
-    assert_ne!(
-        out["ptrace"], "ok",
-        "none: ptrace seized the supervisor: {out}"
-    );
-    // The forged marks never reach the operator's live streams.
-    assert!(
-        !String::from_utf8_lossy(&run.trace_bytes).contains("forged"),
-        "none: a forged line reached the live trace stream"
-    );
     // tool: the supervisor is not even addressable (its host pid is outside
-    // the child's pid namespace); the reach the none child had does not exist.
+    // the child's pid namespace).
     let c = case("tool");
     let probe = r#"
 import os, json
@@ -2253,76 +1927,4 @@ print(json.dumps({'ukai_jail_pids_visible': sup}))
         "tool: the supervisor is visible inside the pid namespace"
     );
     common::settled(&run);
-}
-
-// ---------------------------------------------------------------------------
-// `none`-specific support (delegated-scope precondition, sibling cgroups)
-// ---------------------------------------------------------------------------
-
-/// A `none` invocation over a private workspace, or `None` when this host is
-/// not the provisioned reference host with a usable delegated leaf.
-fn none_case(observe: &str) -> Option<(Jail, PathBuf)> {
-    if !none_live() {
-        return None;
-    }
-    let jail = Jail::new().expect("a private harness");
-    let workspace = jail.root().join("workspace");
-    std::fs::create_dir(&workspace).expect("the workspace");
-    let jail = jail
-        .arg("run")
-        .arg("--profile")
-        .arg("none")
-        .arg("--observe")
-        .arg(observe)
-        .arg("--workspace")
-        .arg(&workspace)
-        .trace()
-        .control();
-    Some((jail, workspace))
-}
-
-/// The precondition the live `none` cases share: a delegated leaf, which
-/// `none`'s tree termination rests on, and the interpreter.
-fn none_live() -> bool {
-    common::delegated_leaf() && common::python()
-}
-
-/// A migration destination beside the attempt's leaf: the same kind of cgroup
-/// an uncontained child can create for itself. Emptied and removed on drop,
-/// and only ever a cgroup this test created.
-struct Destination {
-    path: PathBuf,
-}
-
-impl Destination {
-    fn new(tag: &str) -> Destination {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = ukai_jail::platform::linux::cgroup::delegated_root(ukai_jail::state::real_uid())
-            .expect("the delegated subtree exists");
-        let path = root.join(format!(
-            "ukai-j5b2-{tag}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).expect("a destination cgroup");
-        Destination { path }
-    }
-}
-
-impl Drop for Destination {
-    fn drop(&mut self) {
-        // Only processes the attempt moved here: the test made this cgroup.
-        let populated = |dir: &Path| {
-            std::fs::read_to_string(dir.join("cgroup.events"))
-                .unwrap_or_default()
-                .lines()
-                .any(|line| line == "populated 1")
-        };
-        if self.path.exists() && populated(&self.path) {
-            let _ = std::fs::write(self.path.join("cgroup.kill"), "1");
-            let _ = common::within(common::KILL_BOUND, || !populated(&self.path));
-        }
-        let _ = std::fs::remove_dir(&self.path);
-    }
 }

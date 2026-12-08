@@ -11,7 +11,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::network::NetworkMode;
-use crate::policy::{LimitKey, PolicySnapshot, ProfileName, ProtectedCoverage, WorkspaceMode};
+use crate::policy::{LimitKey, PolicySnapshot, ProtectedCoverage, WorkspaceMode};
 use crate::records::ObserveMode;
 
 /// The measured state of one capability (§3.1).
@@ -213,19 +213,13 @@ pub fn requirements(snapshot: &PolicySnapshot) -> Vec<Requirement> {
     if snapshot.observation.mode == ObserveMode::On {
         out.push(Requirement::ClosedSetObservation);
     }
-    if snapshot.profile.is_contained() {
-        out.push(Requirement::FilesystemContainment);
-        out.push(Requirement::SyscallFilter);
-    }
+    out.push(Requirement::FilesystemContainment);
+    out.push(Requirement::SyscallFilter);
     match snapshot.network.mode {
-        NetworkMode::None if snapshot.profile.is_contained() => {
-            out.push(Requirement::NetworkNone);
-        }
+        NetworkMode::None => out.push(Requirement::NetworkNone),
         NetworkMode::Proxy => out.push(Requirement::NetworkProxy),
-        NetworkMode::None | NetworkMode::Host => {}
+        NetworkMode::Host => {}
     }
-    // Restrictions `none` cannot apply are requirements it refuses
-    out.extend(none_restrictions(snapshot));
     if snapshot.filesystem.protected_coverage != ProtectedCoverage::None {
         out.push(Requirement::ProtectedCoverage(
             snapshot.filesystem.protected_coverage,
@@ -234,10 +228,7 @@ pub fn requirements(snapshot: &PolicySnapshot) -> Vec<Requirement> {
     if snapshot.filesystem.workspace_mode == WorkspaceMode::Isolated {
         out.push(Requirement::WorkspaceIsolation);
     }
-    // §4.9 of the north star: `none` still needs an execution boundary the
-    // supervisor can kill (a cgroup on Linux), including with observation
-    // off; that is its only lifetime boundary.
-    let mut needs_cgroup = snapshot.profile == ProfileName::None;
+    let mut needs_cgroup = false;
     for key in LimitKey::ALL {
         if let Some(ceiling) = snapshot.limits.get(key)
             && ceiling.required
@@ -265,12 +256,6 @@ pub fn requirements(snapshot: &PolicySnapshot) -> Vec<Requirement> {
     }
     out
 }
-
-// What `none` cannot apply refuses instead of running unapplied
-/// The reason code of a requirement the uncontained profile cannot satisfy on
-/// any host, because it applies no filesystem, syscall or network
-/// restriction (§3.1, §9.3).
-pub const REASON_NOT_APPLIED_BY_NONE: &str = "uncontained_profile";
 
 /// The reason code of `owner_loss_termination` on a platform whose boundary
 /// is not kernel-owned (J18, jail-macos.md §6): native macOS reports it and
@@ -305,31 +290,10 @@ pub fn build_unavailability(_requirement: Requirement) -> Option<&'static str> {
     None
 }
 
-/// The requirements a `none` snapshot's restrictions derive.
-///
-/// `none` mounts, filters and isolates nothing, and a narrowing layer may
-/// still ask for a restriction (§6.3: add a denied subtree, make a subtree
-/// read-only, change the network to none). Each one becomes the requirement
-/// a contained profile would satisfy, which `none` reports unsatisfiable, so
-/// the run refuses instead of executing with the restriction dropped (I02).
-/// Protected coverage already derives its own requirement above.
-fn none_restrictions(snapshot: &PolicySnapshot) -> Vec<Requirement> {
-    let mut out = Vec::new();
-    if snapshot.profile != ProfileName::None {
-        return out;
-    }
-    if !snapshot.filesystem.deny_read.is_empty() || !snapshot.filesystem.read_only.is_empty() {
-        out.push(Requirement::FilesystemContainment);
-    }
-    if snapshot.network.mode == NetworkMode::None {
-        out.push(Requirement::NetworkNone);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::ProfileName;
     use crate::records::Os;
 
     fn snapshot_for(profile: ProfileName) -> PolicySnapshot {
@@ -425,50 +389,12 @@ mod tests {
         );
     }
 
-    // Narrowed `none` snapshots carry the restriction as a requirement
-    #[test]
-    fn a_restriction_on_none_is_a_requirement_not_a_silent_drop() {
-        let bare = requirements(&snapshot_for(ProfileName::None));
-        assert!(!bare.contains(&Requirement::NetworkNone));
-
-        let mut denied = snapshot_for(ProfileName::None);
-        denied.filesystem.deny_read.push(crate::policy::PathRef {
-            root: crate::policy::RootToken::Workspace,
-            path: crate::records::NativeString::Text("secret".to_owned()),
-        });
-        assert!(requirements(&denied).contains(&Requirement::FilesystemContainment));
-
-        let mut read_only = snapshot_for(ProfileName::None);
-        read_only.filesystem.read_only.push(crate::policy::PathRef {
-            root: crate::policy::RootToken::Workspace,
-            path: crate::records::NativeString::Text("fixtures".to_owned()),
-        });
-        assert!(requirements(&read_only).contains(&Requirement::FilesystemContainment));
-
-        let mut isolated = snapshot_for(ProfileName::None);
-        isolated.network.mode = NetworkMode::None;
-        assert!(requirements(&isolated).contains(&Requirement::NetworkNone));
-    }
-
-    #[test]
-    fn none_requires_a_cgroup_but_no_containment() {
-        let mut snapshot = snapshot_for(ProfileName::None);
-        let reqs = requirements(&snapshot);
-        // J5-D: the portable name of the tree boundary (§3.1, I10); how a
-        // platform provides it (a cgroup on Linux) is the platform's plan.
-        assert!(reqs.contains(&Requirement::ExecutionBoundary));
-        assert!(!reqs.contains(&Requirement::FilesystemContainment));
-        assert!(!reqs.contains(&Requirement::ClosedSetObservation));
-        snapshot.observation.mode = ObserveMode::On;
-        assert!(requirements(&snapshot).contains(&Requirement::ClosedSetObservation));
-    }
-
     /// J18: only the kernel-bound key derives `owner_loss_termination`, on
     /// every profile; a snapshot without the key never does, so its
     /// requirements (and digest) are unchanged.
     #[test]
     fn the_kernel_bound_key_derives_owner_loss_termination() {
-        for profile in [ProfileName::Tool, ProfileName::None] {
+        for profile in [ProfileName::Tool, ProfileName::Agent, ProfileName::Build] {
             let mut snapshot = snapshot_for(profile);
             assert!(
                 !requirements(&snapshot).contains(&Requirement::OwnerLossTermination),
@@ -487,7 +413,7 @@ mod tests {
     #[test]
     fn every_tree_enforced_limit_requires_the_execution_boundary() {
         for key in [LimitKey::Pids, LimitKey::Mem, LimitKey::Swap, LimitKey::Cpu] {
-            let mut snapshot = snapshot_for(ProfileName::None);
+            let mut snapshot = snapshot_for(ProfileName::Tool);
             let ceiling = crate::policy::LimitCeiling {
                 value: "1".to_owned(),
                 required: true,

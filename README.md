@@ -208,7 +208,8 @@ response. Inspect grants and review diffs before applying them.
 | `tool` | Writable workspace and scratch, no network; `.git` and `.ukai` protected from writes. |
 | `agent` | Writable workspace, scratch, and temporary agent state; proxied network destinations require explicit grants. |
 | `build` | Read-only inputs and writable scratch; grant output paths explicitly. No network. Requires an explicit memory ceiling. |
-| `none` *(deprecated)* | Uncontained host access. Deprecated and scheduled for removal in `0.2.0`; run commands directly when no sandbox is needed. |
+
+*(The uncontained `none` profile was removed in `0.2.0`; run commands directly when no sandbox is needed.)*
 
 Four Tier-1 vault-backed starter launch profiles are embedded: `claude`,
 `codex`, `opencode`, and `gemini`. Use `--toolchain` (`rust`, `python`, `node`,

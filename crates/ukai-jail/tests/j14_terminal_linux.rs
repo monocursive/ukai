@@ -798,21 +798,6 @@ fn k55_terminal_mode_attaches_exactly_when_its_conditions_hold() {
     assert_eq!(probe["args"]["dev_tty"], "ENXIO", "{probe}");
 }
 
-/// K55: `none` runs uncontained, in a new session of its own, and prints
-/// nothing about a terminal.
-#[test]
-fn k55_none_never_attaches() {
-    if !common::profile_live(ukai_jail::policy::ProfileName::None) {
-        return;
-    }
-    let mut session = Session::start(Options::run("none", &[], &["tty-probe"]));
-    assert_eq!(session.wait_exit().0, Some(0));
-    assert!(!session.terminal.text().contains("ukai-jail: terminal:"));
-    let receipt = session.receipt();
-    assert!(receipt["applied"].get("terminal").is_none(), "{receipt:#}");
-    assert!(session.snapshot().get("terminal").is_none());
-}
-
 // ===========================================================================
 // K56: what an attached command has
 // ===========================================================================

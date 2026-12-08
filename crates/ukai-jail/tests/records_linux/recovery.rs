@@ -252,34 +252,6 @@ impl Drop for LeafGuard {
     }
 }
 
-/// A cgroup the test creates beside the attempt leaves, the kind an
-/// uncontained child can create for itself and move into.
-struct Destination {
-    path: PathBuf,
-}
-
-impl Destination {
-    fn new(tag: &str) -> Destination {
-        let root = cgroup::delegated_root(ukai_jail::state::real_uid())
-            .expect("the delegated subtree exists");
-        let path = root.join(format!("ukai-j5c-{tag}-{}", std::process::id()));
-        std::fs::create_dir(&path).expect("a destination cgroup");
-        Destination { path }
-    }
-}
-
-impl Drop for Destination {
-    fn drop(&mut self) {
-        // Only the attempt's own target can be here: the test made this cgroup.
-        if populated(&self.path) {
-            let _ = std::fs::write(self.path.join("cgroup.kill"), "1");
-            // Best effort in a drop, as for the leaf.
-            let _ = common::within(common::SETTLE_BOUND, || !populated(&self.path));
-        }
-        let _ = std::fs::remove_dir(&self.path);
-    }
-}
-
 fn assert_no_problems(problems: &[String]) {
     assert!(
         problems.is_empty(),
@@ -287,125 +259,6 @@ fn assert_no_problems(problems: &[String]) {
         problems.len(),
         problems.join("\n")
     );
-}
-
-// ===========================================================================
-// P7: the integrity receipt
-// ===========================================================================
-
-/// One crash at `point` of the receipt that records a detected integrity
-/// loss (§9.3, P7). The `none` target sleeps briefly (so its exec is
-/// confirmed first), moves itself into a cgroup of its own and stays alive;
-/// the supervisor sees the escape and replaces `enforced`/`verified` with
-/// `enforced`/`lost`, and is aborted at `point` of that replacement.
-fn integrity_crash(point: Point) -> Vec<String> {
-    let label = format!("integrity_receipt:{}", point.name);
-    let mut problems = Vec::new();
-    let destination = Destination::new(&format!("p7-{}", point.name));
-    let jail = aborting_jail();
-    let workspace = private_workspace(&jail);
-    let data = jail.data_dir();
-    let moved = jail.root().join("moved");
-    let code = format!(
-        "import os, time\n\
-         null = os.open('/dev/null', os.O_RDWR)\n\
-         for fd in (0, 1, 2): os.dup2(null, fd)\n\
-         time.sleep(0.3)\n\
-         open({dest:?}, 'w').write('0')\n\
-         open({moved:?}, 'w').write(str(os.getpid()))\n\
-         time.sleep(30)\n\
-         os._exit(0)\n",
-        dest = destination.path.join("cgroup.procs").to_str().unwrap(),
-        moved = moved.to_str().unwrap(),
-    );
-    let run = jail
-        .arg("run")
-        .args(["--profile", "none", "--observe", "off", "--workspace"])
-        .arg(&workspace)
-        .env(state::ABORT_AT_SEAM, &label)
-        .control()
-        .receipt()
-        .target([PYTHON, "-c", &code])
-        .run()
-        .expect("the run");
-    if run.signal() != Some(libc::SIGABRT) {
-        problems.push(format!(
-            "{label}: the abort point was never reached (exit {:?}, signal {:?}): {}",
-            run.code(),
-            run.signal(),
-            run.stderr_text().trim()
-        ));
-        return problems;
-    }
-    let dir = match the_attempt(&data) {
-        Ok(dir) => dir,
-        Err(problem) => {
-            problems.push(format!("{label}: {problem}"));
-            return problems;
-        }
-    };
-    let _leaf = LeafGuard::of(&dir);
-    if !moved.exists() {
-        problems.push(format!("{label}: the target never moved"));
-    }
-    records_valid(&label, &dir, &mut problems);
-    match parse(&dir.join("jail.json")) {
-        Ok(Some(receipt)) => {
-            let integrity = receipt["lifetime"]["integrity"].as_str().unwrap_or("-");
-            let want = if point.published { "lost" } else { "verified" };
-            if integrity != want || receipt["phase"] != "enforced" {
-                problems.push(format!(
-                    "{label}: jail.json is {} with integrity {integrity}; a crash here leaves \
-                     enforced with {want}",
-                    receipt["phase"]
-                ));
-            }
-            if receipt["lifetime"]["native"]["details"]["test_seams"][state::ABORT_AT_SEAM]
-                != label.as_str()
-            {
-                problems.push(format!("{label}: the receipt does not record the seam"));
-            }
-        }
-        Ok(None) => problems.push(format!("{label}: no jail.json")),
-        Err(problem) => problems.push(format!("{label}: {problem}")),
-    }
-    if let Some(copy) = &run.receipt_path
-        && let Ok(Some(value)) = parse(copy)
-        && let Err(error) = common::check_receipt(&value)
-    {
-        problems.push(format!(
-            "{label}: the --receipt copy fails the contract: {error}"
-        ));
-    }
-    let temps = leftover(&data, &dir);
-    if !temps_match(&temps, "jail.json", point) {
-        problems.push(format!(
-            "{label}: leftover temporary files {temps:?}; a crash here leaves {} of \
-             `.jail.json.*.tmp`",
-            u8::from(point.temp_left)
-        ));
-    }
-    let before = present(&dir);
-    let gc = gc_run(&data, None);
-    if serde_json::from_slice::<Value>(&gc.stdout).is_err() {
-        problems.push(format!(
-            "{label}: gc printed no report: {}",
-            String::from_utf8_lossy(&gc.stderr)
-        ));
-    }
-    kept(&label, &dir, &before, &mut problems);
-    eprintln!("{label}: leftover {temps:?}");
-    drop(run);
-    problems
-}
-
-#[test]
-fn j5_r02_a_crash_at_each_point_of_the_integrity_receipt_leaves_valid_records() {
-    if !live() {
-        return;
-    }
-    let problems: Vec<String> = POINTS.into_iter().flat_map(integrity_crash).collect();
-    assert_no_problems(&problems);
 }
 
 // ===========================================================================
@@ -720,31 +573,31 @@ fn dead_supervisor(left: Left) -> Result<(Run, PathBuf, Option<LeafGuard>), Stri
         Left::PopulatedLeaf => {
             let jail = Jail::new().expect("a private harness");
             let workspace = private_workspace(&jail);
-            let running = jail.root().join("running");
-            let code = format!(
-                "import os, time\n\
-                 null = os.open('/dev/null', os.O_RDWR)\n\
-                 for fd in (0, 1, 2): os.dup2(null, fd)\n\
-                 if os.fork() == 0:\n\
-                 \x20   time.sleep(120)\n\
-                 \x20   os._exit(0)\n\
-                 open({running:?}, 'w').write(str(os.getpid()))\n\
-                 time.sleep(120)\n",
-                running = running.to_str().unwrap(),
-            );
+            let scratch = jail.root().join("host-scratch");
+            let planted = jail.root().join("orphan.pid");
+            std::fs::create_dir(&scratch).expect("host scratch");
             let spawned = jail
                 .arg("run")
-                .args(["--profile", "none", "--observe", "off", "--workspace"])
+                .args([
+                    "--profile",
+                    "tool",
+                    "--observe",
+                    "on",
+                    "--limit",
+                    "pids=64",
+                    "--workspace",
+                ])
                 .arg(&workspace)
+                .arg("--scratch")
+                .arg(&scratch)
                 .receipt()
-                .target([PYTHON, "-c", &code])
+                .target(["/bin/sleep", "120"])
                 .spawn()
                 .expect("the jail starts");
             let enforced = common::within(common::SETTLE_BOUND, || {
-                running.exists()
-                    && spawned
-                        .receipt_value()
-                        .is_some_and(|r| r["phase"] == "enforced")
+                spawned
+                    .receipt_value()
+                    .is_some_and(|r| r["phase"] == "enforced")
             });
             // The process the harness spawned: this test's own supervisor.
             let supervisor = identity::pidfd_open(spawned.pid() as i32)
@@ -758,6 +611,37 @@ fn dead_supervisor(left: Left) -> Result<(Run, PathBuf, Option<LeafGuard>), Stri
                     run.signal(),
                     run.stderr_text().trim()
                 ));
+            }
+            let dir = the_attempt(&run.data_dir)?;
+            let Some((leaf, _)) = registered_leaf(&dir) else {
+                return Err("jail state registers no leaf".to_owned());
+            };
+            if !common::within(common::SETTLE_BOUND, || !populated(&leaf)) {
+                return Err("the dead supervisor's leaf never emptied".to_owned());
+            }
+            // Plant a detached same-uid process into the dead supervisor's
+            // execution leaf so gc has a real populated orphan leaf to kill.
+            let code = format!(
+                "import os, time\n\
+                 pid = os.fork()\n\
+                 if pid == 0:\n\
+                 \x20   os.setsid()\n\
+                 \x20   null = os.open('/dev/null', os.O_RDWR)\n\
+                 \x20   for fd in (0, 1, 2): os.dup2(null, fd)\n\
+                 \x20   open({procs:?}, 'w').write(str(os.getpid()))\n\
+                 \x20   open({planted:?}, 'w').write(str(os.getpid()))\n\
+                 \x20   time.sleep(120)\n\
+                 \x20   os._exit(0)\n\
+                 while not os.path.exists({planted:?}): time.sleep(0.01)\n",
+                procs = leaf.join("cgroup.procs").to_str().unwrap(),
+                planted = planted.to_str().unwrap(),
+            );
+            let status = std::process::Command::new(PYTHON)
+                .args(["-c", &code])
+                .status()
+                .map_err(|e| format!("planting orphan: {e}"))?;
+            if !status.success() {
+                return Err(format!("planting orphan exited {status}"));
             }
             run
         }

@@ -15,12 +15,7 @@ use crate::policy::{ProfileName, ResolveInputs, ScratchRoot};
 use crate::records::Os;
 
 /// The built-in profiles, in the order the freeze lists them.
-pub const PROFILES: [ProfileName; 4] = [
-    ProfileName::Agent,
-    ProfileName::Tool,
-    ProfileName::Build,
-    ProfileName::None,
-];
+pub const PROFILES: [ProfileName; 3] = [ProfileName::Agent, ProfileName::Tool, ProfileName::Build];
 
 /// One built-in profile's resolved baseline.
 #[derive(Clone, Debug, PartialEq)]
@@ -165,7 +160,6 @@ mod linux {
     pub fn backend_plans() -> Result<Vec<(&'static str, Vec<String>)>, JailError> {
         PROFILES
             .into_iter()
-            .filter(|profile| profile.is_contained())
             .map(|profile| {
                 let snapshot = resolve_baseline(profile)?.snapshot;
                 let mut plan = plan_for(

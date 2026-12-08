@@ -624,7 +624,7 @@ fn o01_matrix(profile: ProfileName) {
     let c = case(profile, "strict");
     let roots = Roots {
         workspace: c.workspace.to_str().unwrap().to_owned(),
-        scratch: (profile != ProfileName::None).then(|| "/tmp".to_owned()),
+        scratch: Some("/tmp".to_owned()),
     };
     let steps = o01_steps(&c);
     let run = c.script("o01", &steps);
@@ -803,11 +803,6 @@ fn j4_o01_every_variant_is_one_event_per_result_build() {
 }
 
 #[test]
-fn j4_o01_every_variant_is_one_event_per_result_none() {
-    o01_matrix(ProfileName::None);
-}
-
-#[test]
 fn j4_o01_every_variant_is_one_event_per_result_agent() {
     o01_matrix(ProfileName::Agent);
 }
@@ -928,132 +923,19 @@ fn j4_o02_every_audit_event_names_the_birth_of_its_process() {
     }
 }
 
-/// O02 with a nested pid namespace, as far as the stock host allows (S10):
-/// `none` runs the host's bubblewrap as its target, which puts the fixture
-/// in a new user and pid namespace one layer down, traced through it. The
-/// fixture sees itself under its namespace pid; every audit result names
-/// the host pid, and its birth is the one the fixture reads for itself.
-#[test]
-fn j4_o02_a_nested_pid_namespace_under_none_keeps_host_attribution() {
-    if !common::profile_live(ProfileName::None) {
-        return;
-    }
-    let c = case(ProfileName::None, "strict");
-    let workspace = c.workspace.to_str().unwrap().to_owned();
-    let script = c.workspace.join("nested.json");
-    std::fs::write(
-        &script,
-        serde_json::to_vec(&serde_json::json!([
-            ["identity"],
-            ["mkdir", c.ws("nested-dir")],
-            ["open", c.ws("nested-file"), "--create", "--write"]
-        ]))
-        .unwrap(),
-    )
-    .unwrap();
-    let mut argv: Vec<OsString> = vec![
-        common::bwrap_path().into_os_string(),
-        "--unshare-user".into(),
-        "--unshare-pid".into(),
-        "--die-with-parent".into(),
-    ];
-    for root in ukai_jail::platform::linux::bwrap::RUNTIME_ROOTS
-        .iter()
-        .filter_map(|path| ukai_jail::platform::linux::fs::resolve_runtime_root(Path::new(path)))
-    {
-        match root {
-            ukai_jail::platform::linux::fs::RootSpec::RoBind(path) => {
-                argv.extend(["--ro-bind".into(), path.clone().into(), path.into()]);
-            }
-            ukai_jail::platform::linux::fs::RootSpec::Symlink { path, target } => {
-                argv.extend(["--symlink".into(), target.into(), path.into()]);
-            }
-        }
-    }
-    argv.extend([
-        "--proc".into(),
-        "/proc".into(),
-        "--dev".into(),
-        "/dev".into(),
-        "--bind".into(),
-        workspace.clone().into(),
-        workspace.clone().into(),
-        "--chdir".into(),
-        workspace.clone().into(),
-        "--".into(),
-        c.fixture.clone().into_os_string(),
-        "script".into(),
-        script.into_os_string(),
-    ]);
-    let run = c.jail.target(argv).run().expect("the jail runs");
-    let receipt = common::settled(&run);
-    let context = dump(&run);
-    let lines = run.fixture_lines();
-    let identity = lines
-        .iter()
-        .find(|l| l["op"] == "identity")
-        .unwrap_or_else(|| panic!("the fixture never ran inside bwrap\n{context}"));
-    let inner_pid = identity["args"]["pid"].as_i64().unwrap();
-    let inner_ticks = identity["args"]["start_ticks"].as_u64().unwrap();
-    let nspid = identity["args"]["nspid"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    let events = audit_results(&run);
-    let mkdir = events
-        .iter()
-        .find(|e| {
-            e["fields"]["syscall"] == "mkdirat" && e["fields"]["path"]["value"] == "nested-dir"
-        })
-        .unwrap_or_else(|| panic!("no audit result for the nested mkdir\n{context}"));
-    let host_pid = mkdir["fields"]["pid"].as_i64().unwrap();
-    assert_ne!(
-        host_pid, inner_pid,
-        "the event must carry the host pid, not the namespace pid {inner_pid} ({nspid})\n{context}"
-    );
-    assert_eq!(
-        mkdir["fields"]["pid_start_ticks"].as_u64(),
-        Some(inner_ticks),
-        "the host-attributed result names the birth the process reads for itself\n{context}"
-    );
-    // The same process, the same name, for every one of its results.
-    let mine: Vec<&&Value> = events
-        .iter()
-        .filter(|e| e["fields"]["pid"].as_i64() == Some(host_pid))
-        .collect();
-    let ops: BTreeSet<&str> = mine
-        .iter()
-        .filter_map(|e| e["operation"].as_str())
-        .collect();
-    assert!(
-        ops.contains("proc.exec") && ops.contains("proc.exit") && ops.contains("fs.create"),
-        "{ops:?}\n{context}"
-    );
-    for event in mine {
-        assert_eq!(
-            event["fields"]["pid_start_ticks"].as_u64(),
-            Some(inner_ticks),
-            "{event}"
-        );
-    }
-    assert_eq!(receipt["outcome"]["kind"], "exited", "{context}");
-    assert_eq!(gap_reasons(&receipt), Vec::<String>::new(), "{context}");
-}
-
 // ---------------------------------------------------------------------------
 // O04: unrelated host processes
 // ---------------------------------------------------------------------------
 
 /// A process on the host that is not part of the attempt keeps making
-/// closed-set calls for the whole run. `none` shares the host's view, which
-/// makes it the profile where such a process is most visible; none of its
-/// calls may appear, by pid or by path.
+/// closed-set calls for the whole run; none of its calls may appear, by pid
+/// or by path.
 #[test]
 fn j4_o04_an_unrelated_host_process_is_never_observed() {
-    if !common::profile_live(ProfileName::None) {
+    if !common::profile_live(ProfileName::Tool) {
         return;
     }
-    let c = case(ProfileName::None, "strict");
+    let c = case(ProfileName::Tool, "strict");
     let outside = c.jail.root().join("unrelated");
     std::fs::create_dir_all(&outside).unwrap();
     let a = outside.join("race-a");
@@ -2025,85 +1907,6 @@ fn j4_clone_untraced_refused_in_contained() {
     }
 }
 
-/// In `none` nothing refuses the flag. The observer stops on it, and a
-/// descendant it can never attach to is a gap in every class: coverage
-/// cannot be `active`, strict evidence stops the attempt. The descendant's
-/// own closed-set calls fail closed (ENOSYS: a trace stop with no tracer).
-/// `clone3`, whose flags seccomp cannot read, is refused with ENOSYS so that
-/// glibc falls back to `clone`, and threads keep working.
-#[test]
-fn j4_clone_untraced_is_a_gap_in_none() {
-    if !common::profile_live(ProfileName::None) {
-        return;
-    }
-    let c = case(ProfileName::None, "best-effort");
-    let untraced = c.workspace.join("untraced");
-    let steps = serde_json::json!([
-        ["clone3", "--expect", "ENOSYS"],
-        ["thread"],
-        ["clone-untraced", untraced.to_str().unwrap()]
-    ]);
-    let run = c.script("untraced-none", &steps);
-    let receipt = common::settled(&run);
-    let context = dump(&run);
-    let lines = run.fixture_lines();
-    let clone3 = lines.iter().find(|l| l["op"] == "clone3").unwrap();
-    assert_eq!(clone3["errno"], "ENOSYS", "{context}");
-    let thread = lines.iter().find(|l| l["op"] == "thread").unwrap();
-    assert_eq!(thread["args"]["joined"], true, "{context}");
-    let clone = lines.iter().find(|l| l["op"] == "clone").unwrap();
-    assert!(clone["ret"].as_i64().unwrap() > 0, "{context}");
-    let child = lines.iter().find(|l| l["op"] == "untraced-mkdir").unwrap();
-    assert_eq!(
-        child["errno"], "ENOSYS",
-        "the untraced child fails closed\n{context}"
-    );
-    assert!(!untraced.exists());
-    assert!(
-        gap_reasons(&receipt)
-            .iter()
-            .any(|r| r == "untraced_descendant"),
-        "{:#}",
-        receipt["coverage"]
-    );
-    for class in ["exec", "fs.write", "fs.deny", "net"] {
-        let entry = &receipt["coverage"][class];
-        assert_eq!(entry["status"], "degraded", "{class}: {entry:#}");
-        assert_eq!(entry["observed_count"], Value::Null, "{class}");
-        let gap = entry["gaps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|g| g["reason"] == "untraced_descendant")
-            .unwrap_or_else(|| panic!("{class}: {entry:#}"));
-        assert_eq!(
-            gap["end_ns"],
-            Value::Null,
-            "{class}: its lifetime is not observed"
-        );
-    }
-    assert_eq!(
-        receipt["outcome"]["kind"], "exited",
-        "{:#}",
-        receipt["outcome"]
-    );
-
-    // Strict: the same gap stops the attempt.
-    let c = case(ProfileName::None, "strict");
-    let untraced = c.workspace.join("untraced");
-    let steps = serde_json::json!([
-        ["clone-untraced", untraced.to_str().unwrap()],
-        ["sleep", "10000"]
-    ]);
-    let run = c.script("untraced-strict", &steps);
-    let receipt = common::settled(&run);
-    assert_eq!(
-        receipt["outcome"]["cause"], "evidence_loss",
-        "{:#}",
-        receipt["outcome"]
-    );
-}
-
 // ---------------------------------------------------------------------------
 // §16 closed set: the published table
 // ---------------------------------------------------------------------------
@@ -2119,8 +1922,7 @@ fn published_table_path() -> PathBuf {
 /// The table is generated from the observer's own rows and by running the
 /// installed program; the checked-in evidence must be exactly it, and the
 /// narrowing-filter digest it publishes must be the one a live receipt of
-/// this build reads back — for a contained profile and for `none`, which
-/// install the same program.
+/// this build reads back.
 #[test]
 fn j4_closed_set_the_published_table_is_the_one_this_build_traces() {
     let generated = ukai_jail::platform::linux::tracer::closed_set_table();
@@ -2136,7 +1938,7 @@ fn j4_closed_set_the_published_table_is_the_one_this_build_traces() {
         .find_map(|line| line.strip_prefix("narrowing filter digest: "))
         .expect("the table publishes the filter digest")
         .to_owned();
-    for profile in [ProfileName::Tool, ProfileName::None] {
+    for profile in [ProfileName::Tool, ProfileName::Agent] {
         if !common::profile_live(profile) {
             return;
         }

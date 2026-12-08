@@ -220,30 +220,27 @@ fn vm_status_and_reset_work_through_ukai() {
 }
 
 #[test]
-fn profile_none_emits_deprecation_warning_in_text_mode_and_stays_clean_in_json() {
+fn profile_none_is_refused_in_0_2_0() {
     let (_dir, config, data, work) = setup_dirs();
 
-    let text = ukai_in(&config, &data, &work, &["explain", "--profile", "none"]);
-    assert!(text.status.success());
-    let stderr = String::from_utf8_lossy(&text.stderr);
-    assert!(stderr.contains("--profile none is deprecated"), "{stderr}");
+    let explain = ukai_in(&config, &data, &work, &["explain", "--profile", "none"]);
+    assert_eq!(explain.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&explain.stderr);
+    assert!(stderr.contains("removed in 0.2.0"), "{stderr}");
 
-    let json = ukai_in(
+    let run = ukai_in(
         &config,
         &data,
         &work,
-        &["explain", "--profile", "none", "--json"],
+        &["run", "--profile", "none", "--", "/bin/true"],
     );
-    assert!(json.status.success());
-    assert!(
-        String::from_utf8_lossy(&json.stderr).is_empty(),
-        "json mode keeps stderr clean"
-    );
-    let parsed: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(parsed["policy"]["name"], "none");
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("removed in 0.2.0"), "{stderr}");
 
     let help = ukai_in(&config, &data, &work, &["run", "--help"]);
     assert!(help.status.success());
     let help_text = String::from_utf8_lossy(&help.stdout);
-    assert!(help_text.contains("deprecated"), "{help_text}");
+    assert!(help_text.contains("agent|tool|build|FILE"), "{help_text}");
+    assert!(!help_text.contains("agent|tool|build|none"), "{help_text}");
 }

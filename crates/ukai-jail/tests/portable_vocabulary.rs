@@ -86,7 +86,7 @@ impl Harness {
 /// Policies that derive every requirement kind a built-in profile can:
 /// containment, observation, the proxy, `none`'s tree boundary, explicit
 /// tree ceilings and observation off.
-const POLICIES: [&[&str]; 8] = [
+const POLICIES: [&[&str]; 6] = [
     &["--profile", "tool"],
     &["--profile", "tool", "--observe", "off"],
     &[
@@ -100,8 +100,6 @@ const POLICIES: [&[&str]; 8] = [
     &["--profile", "tool", "--limit", "cpu=50"],
     &["--profile", "build", "--limit", "mem=1GiB"],
     &["--profile", "agent"],
-    &["--profile", "none"],
-    &["--profile", "none", "--observe", "off"],
 ];
 
 #[test]
@@ -146,7 +144,7 @@ fn derived_requirement_names_name_no_linux_mechanism() {
 fn macos_inspection_output_carries_no_linux_vocabulary() {
     let harness = Harness::new();
     // A refused run leaves an attempt, so `gc` has an entry to render.
-    let refused = harness.run(&["run", "--profile", "none", "--", "/usr/bin/true"]);
+    let refused = harness.run(&["run", "--profile", "tool", "--", "/usr/bin/true"]);
     assert_eq!(refused.status.code(), Some(125));
     let mut commands: Vec<Vec<&str>> = vec![
         vec!["version"],

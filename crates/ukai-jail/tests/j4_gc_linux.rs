@@ -151,65 +151,37 @@ impl Orphan {
         Orphan::nested(0)
     }
 
-    /// An orphan whose descendant first makes `depth` nested cgroups inside
-    /// its own leaf and moves itself into the deepest: what any same-uid
-    /// process in a `none` leaf may do (no controller is enabled in it).
+    /// An orphan whose dead supervisor registered a real execution leaf, with
+    /// a detached process planted inside `depth` nested cgroups of that leaf.
     fn nested(depth: usize) -> Orphan {
         let jail = Jail::new().expect("a private harness");
         let workspace = jail.root().join("workspace");
+        let scratch = jail.root().join("host-scratch");
         std::fs::create_dir(&workspace).expect("the workspace");
-        let target_file = jail.root().join("target.pid");
+        std::fs::create_dir(&scratch).expect("host scratch");
         let descendant_file = jail.root().join("descendant.pid");
-        let code = format!(
-            "import os, time\n\
-             def publish(path):\n\
-             \x20   open(path + '.tmp', 'w').write(str(os.getpid()))\n\
-             \x20   os.rename(path + '.tmp', path)\n\
-             null = os.open('/dev/null', os.O_RDWR)\n\
-             for fd in (0, 1, 2): os.dup2(null, fd)\n\
-             if os.fork() == 0:\n\
-             \x20   path = '/sys/fs/cgroup' + open('/proc/self/cgroup').read().split('::', 1)[1].strip()\n\
-             \x20   for level in range({depth}):\n\
-             \x20       path = path + '/n%d' % level\n\
-             \x20       os.mkdir(path)\n\
-             \x20   if {depth}: open(path + '/cgroup.procs', 'w').write('0')\n\
-             \x20   publish({descendant:?})\n\
-             \x20   time.sleep(120)\n\
-             \x20   os._exit(0)\n\
-             while not os.path.exists({descendant:?}): time.sleep(0.01)\n\
-             publish({target:?})\n\
-             time.sleep(120)\n",
-            descendant = descendant_file.to_str().unwrap(),
-            target = target_file.to_str().unwrap(),
-            depth = depth,
-        );
         let mut spawned = jail
             .arg("run")
-            .arg("--profile")
-            .arg("none")
-            .arg("--observe")
-            .arg("off")
-            .arg("--workspace")
+            .args([
+                "--profile",
+                "tool",
+                "--observe",
+                "on",
+                "--limit",
+                "pids=64",
+                "--workspace",
+            ])
             .arg(&workspace)
+            .arg("--scratch")
+            .arg(&scratch)
             .receipt()
             .timeout(Duration::from_secs(60))
-            .target([PYTHON, "-c", &code])
+            .target(["/bin/sleep", "120"])
             .spawn()
             .expect("the jail starts");
-        let target_pid = written_pid(&target_file);
-        let descendant_pid = written_pid(&descendant_file);
         let enforced = receipt_in_phase(&spawned, "enforced");
         let (leaf, leaf_inode) = leaf_of(&enforced);
         let guard = LeafGuard::new(&leaf, leaf_inode);
-        let descendant = identity::pidfd_open(descendant_pid).expect("the live descendant");
-        let in_leaf = members(&leaf);
-        assert!(in_leaf.contains(&target_pid), "{in_leaf:?}");
-        let mut innermost = leaf.clone();
-        for level in 0..depth {
-            innermost.push(format!("n{level}"));
-        }
-        let inner = members(&innermost);
-        assert!(inner.contains(&descendant_pid), "{inner:?}");
         spawned
             .kill()
             .expect("the harness kills its own supervisor");
@@ -217,7 +189,41 @@ impl Orphan {
             .wait()
             .expect("the harness collects the dead supervisor");
         assert_eq!(run.signal(), Some(libc::SIGKILL), "{}", run.stderr_text());
-        // The accepted unknown of §8.2: no watchdog, the orphan still runs.
+        common::eventually(
+            "the dead supervisor's leaf to empty",
+            common::SETTLE_BOUND,
+            || !populated(&leaf),
+        );
+        let mut innermost = leaf.clone();
+        for level in 0..depth {
+            innermost.push(format!("n{level}"));
+            std::fs::create_dir(&innermost).expect("nested cgroup");
+        }
+        let code = format!(
+            "import os, time\n\
+             pid = os.fork()\n\
+             if pid == 0:\n\
+             \x20   os.setsid()\n\
+             \x20   null = os.open('/dev/null', os.O_RDWR)\n\
+             \x20   for fd in (0, 1, 2): os.dup2(null, fd)\n\
+             \x20   open({procs:?}, 'w').write(str(os.getpid()))\n\
+             \x20   open({descendant:?} + '.tmp', 'w').write(str(os.getpid()))\n\
+             \x20   os.rename({descendant:?} + '.tmp', {descendant:?})\n\
+             \x20   time.sleep(120)\n\
+             \x20   os._exit(0)\n\
+             while not os.path.exists({descendant:?}): time.sleep(0.01)\n",
+            procs = innermost.join("cgroup.procs").to_str().unwrap(),
+            descendant = descendant_file.to_str().unwrap(),
+        );
+        let status = Command::new(PYTHON)
+            .args(["-c", &code])
+            .status()
+            .expect("planting orphan");
+        assert!(status.success(), "planting orphan failed: {status}");
+        let descendant_pid = written_pid(&descendant_file);
+        let descendant = identity::pidfd_open(descendant_pid).expect("the live descendant");
+        let inner = members(&innermost);
+        assert!(inner.contains(&descendant_pid), "{inner:?}");
         assert!(populated(&leaf));
         assert!(!watch::readable(descendant.as_raw_fd()));
         Orphan {
@@ -961,13 +967,14 @@ impl ukai_jail::state::PersistIo for FailAt {
 /// even a failed removal would leave it findable. Nothing is launched.
 #[test]
 fn j4_n7_a_failed_leaf_registration_refuses_and_leaves_no_leaf() {
-    use ukai_jail::platform::{PlanRequest, PreparedPlan, Sinks};
-    use ukai_jail::policy::{ProfileName, ResolveInputs, ScratchRoot};
+    use ukai_jail::platform::{PlanRequest, Platform as _, PreparedPlan, Sinks};
+    use ukai_jail::policy::{Ceiling, ProfileName, ResolveInputs, ScratchRoot};
     use ukai_jail::records::{ErrorCode, Os};
     use ukai_jail::state::Site;
-    if !live() {
+    if !live() || !common::live() {
         return;
     }
+    let platform = ukai_jail::platform::linux::platform::LinuxPlatform::new();
     for site in [Site::ExecutionLeaf, Site::ExecutionLeafIdentity] {
         let label = site.as_str();
         let root = common::private_tempdir();
@@ -976,8 +983,8 @@ fn j4_n7_a_failed_leaf_registration_refuses_and_leaves_no_leaf() {
         let attempt_id = ukai_jail::state::AttemptId::generate();
         // J4 wave 3 (G2): an attempt root is named by its attempt id, and
         // the leaf carries it.
-        let attempt = root.path().join(attempt_id.as_str());
-        std::fs::create_dir(&attempt).unwrap();
+        let attempt = root.path().join("attempts").join(attempt_id.as_str());
+        std::fs::create_dir_all(&attempt).unwrap();
         write_json(
             &attempt.join("jail-state.json"),
             &json!({
@@ -986,11 +993,17 @@ fn j4_n7_a_failed_leaf_registration_refuses_and_leaves_no_leaf() {
                 "execution_cgroup": null,
             }),
         );
+        let mut baseline = ukai_jail::profiles::baseline(ProfileName::Tool, Os::Linux, &|_| None);
+        baseline.limits.pids = Some(Ceiling {
+            value: 64,
+            requested: "64".to_owned(),
+            required: true,
+        });
         let resolved = ukai_jail::policy::resolve(&ResolveInputs {
             platform: Os::Linux,
-            base_profile: ProfileName::None,
-            policy_name: "none".to_owned(),
-            baseline: ukai_jail::profiles::baseline(ProfileName::None, Os::Linux, &|_| None),
+            base_profile: ProfileName::Tool,
+            policy_name: "tool".to_owned(),
+            baseline,
             workspace: workspace.as_os_str().as_encoded_bytes().to_vec(),
             scratch: ScratchRoot::Managed,
             vendor_state: None,
@@ -998,7 +1011,7 @@ fn j4_n7_a_failed_leaf_registration_refuses_and_leaves_no_leaf() {
             translation_prefixes: Vec::new(),
             layers: Vec::new(),
         })
-        .expect("the bare none baseline resolves");
+        .expect("the tool baseline resolves");
         let plan = PreparedPlan {
             attempt_id: attempt_id.as_str().to_owned(),
             attempt_dir: attempt.clone(),
@@ -1009,7 +1022,7 @@ fn j4_n7_a_failed_leaf_registration_refuses_and_leaves_no_leaf() {
             },
             argv: vec![b"/bin/true".to_vec()],
             workspace,
-            config_dir: attempt.parent().unwrap().parent().unwrap().join("config"),
+            config_dir: root.path().join("config"),
             launch_name: None,
             launch: None,
             #[cfg(target_os = "macos")]
@@ -1025,9 +1038,8 @@ fn j4_n7_a_failed_leaf_registration_refuses_and_leaves_no_leaf() {
             site,
             asked: std::sync::Mutex::new(None),
         });
-        let deadline = ukai_jail::platform::linux::clock::Deadline::after(Duration::from_secs(10));
         let result = ukai_jail::state::with_persist_io(seam.clone(), || {
-            ukai_jail::platform::linux::uncontained::prepare(plan, Sinks { trace: None }, deadline)
+            platform.prepare(plan, Sinks { trace: None })
         });
         let Err(error) = result else {
             panic!("{label}: the boundary was prepared although its leaf was not registered");
@@ -1081,26 +1093,18 @@ fn running(pid: i32) -> bool {
 /// `ukai-<attempt id>.leaf`, and the receipt names the same leaf.
 #[test]
 fn j4_w3_g2_each_execution_leaf_is_named_for_its_attempt() {
-    if !live() {
+    if !live() || !common::live() {
         return;
     }
-    let mut profiles = vec!["none"];
-    if common::live() {
-        profiles.push("tool");
-    }
-    for profile in profiles {
+    for profile in ["tool", "agent"] {
         let jail = Jail::new().expect("a private harness");
         let workspace = jail.root().join("workspace");
         std::fs::create_dir(&workspace).expect("the workspace");
-        let mut jail = jail
+        let run = jail
             .arg("run")
             .args(["--profile", profile])
             .arg("--workspace")
-            .arg(&workspace);
-        if profile == "none" {
-            jail = jail.args(["--observe", "off"]);
-        }
-        let run = jail
+            .arg(&workspace)
             .receipt()
             .timeout(Duration::from_secs(60))
             .target(["/bin/true"])
@@ -1147,7 +1151,15 @@ fn j4_w3_g2_a_forged_registration_of_a_live_attempts_leaf_is_never_acted_on() {
     let data = jail.data_dir();
     let mut spawned = jail
         .arg("run")
-        .args(["--profile", "none", "--observe", "off", "--workspace"])
+        .args([
+            "--profile",
+            "tool",
+            "--observe",
+            "on",
+            "--limit",
+            "pids=64",
+            "--workspace",
+        ])
         .arg(&workspace)
         .receipt()
         .timeout(Duration::from_secs(90))

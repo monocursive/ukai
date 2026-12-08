@@ -204,17 +204,6 @@ fn an_execution_cgroup_is_required_by_a_tree_limit_not_by_observation() {
         "an explicit pids ceiling needs a cgroup: {:?}",
         limited.requirements
     );
-
-    // And so does `none`, whose only lifetime boundary is that cgroup.
-    let mut uncontained = inputs("/srv/work", Vec::new());
-    uncontained.base_profile = ProfileName::None;
-    uncontained.baseline = profiles::baseline(ProfileName::None, Os::Linux, &|_| None);
-    let uncontained = ukai_jail::policy::resolve(&uncontained).expect("resolves");
-    assert!(
-        uncontained
-            .requirements
-            .contains(&ukai_jail::capability::Requirement::ExecutionBoundary)
-    );
 }
 
 /// §6.3 narrowing: a project file may lower a ceiling, never raise one. The

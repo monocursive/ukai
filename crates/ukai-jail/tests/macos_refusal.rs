@@ -222,7 +222,7 @@ fn m01_run_refuses_before_exec_and_the_marker_never_appears() {
 }
 
 #[test]
-fn m01_none_also_refuses_and_stays_unprotected() {
+fn m01_none_is_refused_as_removed_before_claim() {
     let harness = Harness::new();
     let marker = harness.work.join("marker-none");
     let output = harness.run(&[
@@ -233,24 +233,11 @@ fn m01_none_also_refuses_and_stays_unprotected() {
         "/usr/bin/touch",
         marker.to_str().expect("a UTF-8 path"),
     ]);
-    assert_eq!(output.status.code(), Some(125));
+    assert_eq!(output.status.code(), Some(2));
     assert!(!marker.exists());
-
-    let receipts = harness.receipts();
-    assert_eq!(receipts.len(), 1);
-    let receipt = &receipts[0];
-    common::validators()["jail-receipt"]
-        .validate(receipt)
-        .expect("the refusal receipt satisfies the checked-in schema");
-    common::assert_semantic_receipt(receipt);
-    // I08: `none` is unprotected in every receipt, including this refusal.
-    assert_refusal_tuple(receipt, "none", "unprotected");
-    assert_eq!(
-        receipt["applied"]["network"]["mode"],
-        serde_json::json!("host")
-    );
-    assert_eq!(receipt["applied"]["filesystem"], serde_json::Value::Null);
-    assert_eq!(receipt["applied"]["syscalls"], serde_json::Value::Null);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("removed in 0.2.0"), "{stderr}");
+    assert!(harness.receipts().is_empty());
 }
 
 #[test]

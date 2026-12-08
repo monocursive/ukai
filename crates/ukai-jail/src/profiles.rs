@@ -186,31 +186,6 @@ pub fn baseline(profile: ProfileName, platform: Os, lookup: &EnvLookup) -> Profi
             observation,
             environment: contained_environment(lookup),
         },
-        ProfileName::None => ProfileBaseline {
-            read_write: Vec::new(),
-            read_only: Vec::new(),
-            deny_read: Vec::new(),
-            protected_segments: Vec::new(),
-            protected_coverage: ProtectedCoverage::None,
-            network_mode: NetworkMode::Host,
-            network_allow: Vec::new(),
-            limits: Ceilings {
-                wall: Some(required("2h", 2 * 60 * 60 * 1000)),
-                pids: None,
-                mem: None,
-                swap: None,
-                storage: None,
-                inodes: None,
-                cpu: None,
-            },
-            observation,
-            environment: crate::policy::EnvironmentSnapshot {
-                // §12: `none` inherits the host environment except reserved
-                // Ukai names, and records only explicit overrides.
-                inherit_host: true,
-                bindings: Vec::new(),
-            },
-        },
     }
 }
 
@@ -299,19 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn none_inherits_the_host_and_claims_no_containment_authority() {
-        let baseline = baseline(ProfileName::None, Os::Linux, &empty);
-        assert!(baseline.environment.inherit_host);
-        assert!(baseline.read_write.is_empty());
-        assert!(baseline.read_only.is_empty());
-        assert_eq!(baseline.network_mode, NetworkMode::Host);
-        assert_eq!(
-            baseline.limits.wall.as_ref().map(|value| value.value),
-            Some(7_200_000)
-        );
-    }
-
-    #[test]
     fn macos_claims_no_native_runtime_roots() {
         let baseline = baseline(ProfileName::Tool, Os::Macos, &empty);
         assert!(
@@ -322,12 +284,7 @@ mod tests {
 
     #[test]
     fn macos_baselines_prefer_the_build_memory_ceiling() {
-        for profile in [
-            ProfileName::Tool,
-            ProfileName::Agent,
-            ProfileName::Build,
-            ProfileName::None,
-        ] {
+        for profile in [ProfileName::Tool, ProfileName::Agent, ProfileName::Build] {
             let baseline = baseline(profile, Os::Macos, &empty);
             assert_eq!(baseline.observation.evidence, EvidenceMode::Strict);
         }

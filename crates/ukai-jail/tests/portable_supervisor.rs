@@ -251,7 +251,7 @@ fn plain_doctor_never_inspects_credential_placement() {
 
 #[test]
 #[cfg(target_os = "macos")]
-fn p2_vm_none_is_a_guarantee_refusal_before_probe_or_prepare() {
+fn p2_vm_none_is_refused_as_removed_before_probe_or_prepare() {
     struct NoBoundary;
     impl Platform for NoBoundary {
         fn identity(&self) -> PlatformIdentity {
@@ -261,14 +261,14 @@ fn p2_vm_none_is_a_guarantee_refusal_before_probe_or_prepare() {
             Some(sim::owner())
         }
         fn probe(&self, _: &PlanRequest) -> Vec<Capability> {
-            panic!("the unsupported profile must refuse before probing")
+            panic!("the removed profile must refuse before probing")
         }
         fn prepare(
             &self,
             _: PreparedPlan,
             _: Sinks,
         ) -> Result<Box<dyn PreparedExecution>, JailError> {
-            panic!("the unsupported profile must refuse before staging")
+            panic!("the removed profile must refuse before staging")
         }
     }
     let fixture = Fixture::new();
@@ -299,17 +299,22 @@ fn p2_vm_none_is_a_guarantee_refusal_before_probe_or_prepare() {
         env_lookup: Box::new(|_| None),
     };
     let report = supervisor::run(&ctx, &args);
-    assert_eq!(report.exit_code, 125, "{:?}", report.error);
+    assert_eq!(report.exit_code, 2, "{:?}", report.error);
     let error = report.error.unwrap();
     assert_eq!(
         (error.code, error.stage, error.remediation),
         (
-            ErrorCode::UnsupportedPlatform,
+            ErrorCode::InvalidConfig,
             ErrorStage::Resolving,
-            Remediation::Unsupported
+            Remediation::Configuration
         )
     );
-    assert_eq!(error.key_path.as_deref(), Some("--vm"));
+    assert_eq!(error.key_path.as_deref(), Some("--profile"));
+    assert!(
+        error.message.contains("removed in 0.2.0"),
+        "{}",
+        error.message
+    );
     assert!(fixture.attempts().is_empty());
 }
 

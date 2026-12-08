@@ -1883,14 +1883,6 @@ fn policy_refusal(snapshot: &PolicySnapshot) -> Option<(String, String)> {
                 ));
             }
         }
-        ProfileName::None => {
-            return Some((
-                "vm:profile-unsupported:tool-and-agent-only".to_owned(),
-                "--vm: profile none is unsupported; the guest jail takes `tool`, `agent`, or \
-                 isolated `build`"
-                    .to_owned(),
-            ));
-        }
     }
     not_carried(snapshot).map(|refusal| (refusal.reason(), refusal.message()))
 }

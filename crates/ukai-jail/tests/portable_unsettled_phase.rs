@@ -22,12 +22,15 @@ struct Script {
 }
 
 impl Script {
-    /// `none`'s boundary, the run as scripted, and a tree whose death was not
-    /// established.
+    /// A contained boundary, the run as scripted, and a tree whose death was
+    /// not established.
     fn platform(self) -> sim::ScriptedPlatform {
-        let platform = sim::ScriptedPlatform::new("phase simulation", sim::cgroup_boundary()).tree(
-            sim::unverified_tree(VerificationScope::RegisteredBoundary, self.integrity),
+        let mut boundary = sim::namespace_boundary();
+        boundary.process = sim::cgroup_boundary().process;
+        let mut platform = sim::ScriptedPlatform::new("phase simulation", boundary).tree(
+            sim::unverified_tree(VerificationScope::AttemptTree, self.integrity),
         );
+        platform.applied = Some(sim::contained_applied("none"));
         if self.confirm_exec {
             platform
                 .events([RunEvent::ExecConfirmed])
@@ -55,7 +58,7 @@ fn run_keeping(script: Script) -> (tempfile::TempDir, Value) {
         "ukai-jail",
         "run",
         "--profile",
-        "none",
+        "tool",
         "--workspace",
         workspace.to_str().unwrap(),
         "--",

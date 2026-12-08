@@ -323,7 +323,8 @@ only the paths and services it needs.
 | `tool` | Tests and local commands | Writable workspace and scratch; no network. Existing `.git` and `.ukai` trees are protected from writes. |
 | `agent` | Coding agents that call a provider | Writable workspace, scratch, and temporary agent state. Network destinations need explicit grants. Git metadata stays writable except the hooks and configs that exist at launch. That does not make git metadata safe to use after a run; see [Git metadata under `agent`](#git-metadata-under-agent). |
 | `build` | Builds from read-only inputs | Writable scratch; add read-only inputs and writable outputs. No network. Requires an explicit memory limit and host support. |
-| `none` *(deprecated)* | Deliberately uncontained execution (scheduled for removal in `0.2.0`; run unsandboxed commands directly instead) | Host access. Filesystem and network containment are disabled. |
+
+*(The uncontained `none` profile was removed in `0.2.0`; run unsandboxed commands directly when no sandbox is needed.)*
 
 ### Git metadata under `agent`
 
@@ -689,19 +690,15 @@ before repeating work that might have side effects.
 refusal, or a problem with evidence or cleanup. Read the receipt alongside
 the exit code. A child's own exit code can overlap the jail's codes.
 
-**A policy, workspace or environment is too large to record.** Every
-receipt and resolved policy is held to 4 MiB, and a receipt lists at most
-1024 grants, credentials, allowed hosts or environment names. A policy
-whose records could not fit, such as one with thousands of `--ro` paths,
-refuses with `invalid_config` before anything runs, in `explain` and
-`--label-only` as in `run`; so does a `--profile none` run started from an
-environment with more than 1024 variables, or with names too long to
-record, since its receipt lists every name it inherits. A workspace whose
-mount table would not fit refuses with `invalid_config` while it is
-prepared. Narrow the grants or the workspace, or start the run with fewer
-variables. A refused run whose error messages alone would not fit still
-writes its receipt: messages are cut and say so, and every error is printed
-whole on stderr.
+**A policy or workspace is too large to record.** Every receipt and resolved
+policy is held to 4 MiB, and a receipt lists at most 1024 grants, credentials,
+allowed hosts or environment names. A policy whose records could not fit, such
+as one with thousands of `--ro` paths, refuses with `invalid_config` before
+anything runs, in `explain` and `--label-only` as in `run`. A workspace whose
+mount table would not fit refuses with `invalid_config` while it is prepared.
+Narrow the grants or the workspace. A refused run whose error messages alone
+would not fit still writes its receipt: messages are cut and say so, and every
+error is printed whole on stderr.
 
 ## CI: GitHub Actions
 

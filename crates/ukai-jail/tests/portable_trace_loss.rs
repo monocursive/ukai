@@ -126,7 +126,12 @@ impl Platform for Simulated {
 
 impl PreparedExecution for Prepared {
     fn boundary(&self) -> BoundaryIdentity {
-        sim::cgroup_boundary()
+        let mut boundary = sim::namespace_boundary();
+        boundary.process = sim::cgroup_boundary().process;
+        boundary
+    }
+    fn applied(&self) -> Option<ukai_jail::records::Applied> {
+        Some(sim::contained_applied("none"))
     }
     fn release(
         self: Box<Self>,
@@ -198,7 +203,7 @@ impl RunningExecution for Running {
         TreeObservation {
             tree_empty: settled.then_some(true),
             verified_at: settled.then(SystemTime::now),
-            verification_scope: VerificationScope::RegisteredBoundary,
+            verification_scope: VerificationScope::AttemptTree,
             integrity: self.script.integrity,
         }
     }
@@ -311,7 +316,7 @@ fn run_script(
         "ukai-jail",
         "run",
         "--profile",
-        "none",
+        "tool",
         "--evidence",
         "best-effort",
     ];

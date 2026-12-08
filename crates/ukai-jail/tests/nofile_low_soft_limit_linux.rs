@@ -84,7 +84,7 @@ fn an_observed_run_works_below_the_supervisors_descriptor_range() {
     if !common::live() || !room_to_raise() {
         return;
     }
-    for profile in ["tool", "agent", "none"] {
+    for profile in ["tool", "agent"] {
         assert_eq!(
             target_soft_limit(profile),
             OPERATOR_SOFT.to_string(),

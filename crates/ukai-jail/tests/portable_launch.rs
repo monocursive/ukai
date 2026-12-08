@@ -853,8 +853,13 @@ fn s6_1_tool_and_build_reject_credentials_and_none_rejects_any_launch() {
     );
     let mut args = launch_args("plain", &fixture.workspace);
     args.selection.profile = Some("none".into());
-    let error = refused(fixture.plan(args), "none never runs a launch profile");
-    assert_eq!(error.code, ErrorCode::PolicyWidening);
+    let error = refused(fixture.plan(args), "removed none profile refuses");
+    assert_eq!(error.code, ErrorCode::InvalidConfig);
+    assert!(
+        error.message.contains("removed in 0.2.0"),
+        "{}",
+        error.message
+    );
     let plan = fixture
         .plan(launch_args("plain", &fixture.workspace))
         .expect("a credential-free tool launch profile resolves");
@@ -2533,15 +2538,13 @@ fn l1_gc_prints_its_report_even_when_a_cleanup_stays_pending() {
 
 #[test]
 fn a_run_that_created_no_managed_scratch_reports_cleanup_not_needed() {
-    // Integration finding: settlement said `complete` for a `none` run whose
-    // platform created no managed scratch; nothing created is `not_needed`.
     let fixture = Fixture::new();
     let report = fixture.run(
         Sim {
             unapplied: true,
             ..Sim::default()
         },
-        &["--profile", "none"],
+        &["--profile", "tool"],
     );
     assert_eq!(report.exit_code, 0, "{:?}", report.error);
     let receipt = receipt_json(&report);

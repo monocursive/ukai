@@ -819,8 +819,11 @@ class MacosContract(unittest.TestCase):
         acceptance = tomllib.loads(read(CONTRACT + "acceptance-map.toml"))
         clause = next(c for c in acceptance["clause"] if c["id"] == "K112.2")
         self.assertEqual(clause.get("lane", "linux"), "linux")
-        self.assertRegex(read("crates/ukai-jail/tests/vm_tier.rs"),
-                         r'#\[cfg\(target_os = "linux"\)\]\s+fn the_kernel_bound_key_is_a_narrowing_none_refuses')
+        self.assertIn(
+            "fn the_kernel_bound_key_changes_exactly_the_digest_and_the_requirements",
+            read("crates/ukai-jail/tests/vm_tier.rs"),
+        )
+        self.assertFalse((ROOT / "crates/ukai-jail/src/platform/linux/uncontained.rs").exists())
         self.assertIn("unavailable in this build", " ".join(read("docs/specs/jail-macos.md").split()))
 
     def test_r3_illustration_uses_the_producer_structure_and_requirement_order(self):

@@ -380,16 +380,11 @@ pub fn delegated_leaf() -> bool {
     )
 }
 
-/// Whether this host can run a live check of `profile`: [`live`], and for
-/// `none` a delegated leaf ([`delegated_leaf`]).
+/// Whether this host can run a live check of `profile`.
 #[cfg(target_os = "linux")]
 #[must_use]
-pub fn profile_live(profile: ukai_jail::policy::ProfileName) -> bool {
-    if profile == ukai_jail::policy::ProfileName::None {
-        delegated_leaf()
-    } else {
-        live()
-    }
+pub fn profile_live(_profile: ukai_jail::policy::ProfileName) -> bool {
+    live()
 }
 
 /// The interpreter the `none` and orphan fixtures are written in.

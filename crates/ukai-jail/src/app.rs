@@ -1013,10 +1013,6 @@ fn version(context: &Context, args: &VersionArgs) -> ExitCode {
 // explain
 // ---------------------------------------------------------------------------
 
-/// Deprecation warning emitted for `--profile none` (scheduled for removal in 0.2.0).
-const PROFILE_NONE_DEPRECATION: &str = "ukai-jail: warning: --profile none is deprecated and \
-     scheduled for removal in 0.2.0; run commands directly when no sandbox is needed";
-
 fn explain(context: &Context, args: &ExplainArgs) -> ExitCode {
     let report = match supervisor::explain(context, args) {
         Ok(report) => report,
@@ -1028,9 +1024,6 @@ fn explain(context: &Context, args: &ExplainArgs) -> ExitCode {
             Err(error) => return fail(&error),
         }
     } else {
-        if report.resolved.snapshot.profile == crate::policy::ProfileName::None {
-            crate::diag!("{PROFILE_NONE_DEPRECATION}");
-        }
         print_explain_text(&report);
     }
     ExitCode::SUCCESS
@@ -1418,25 +1411,21 @@ fn doctor(context: &Context, args: &DoctorArgs) -> ExitCode {
     #[cfg(target_os = "macos")]
     let vm_context;
     #[cfg(target_os = "macos")]
-    let context = if args.selection.profile.as_deref() != Some("none") {
-        match crate::state::data_dir(&context.env_settings, context.home.as_deref())
-            .ok()
-            .and_then(|dir| crate::platform::macos::vm::VmPlatform::new(&dir).ok())
-        {
-            Some(platform) => {
-                vm_context = supervisor::Context {
-                    platform: Box::new(platform),
-                    env_settings: context.env_settings.clone(),
-                    cwd: context.cwd.clone(),
-                    home: context.home.clone(),
-                    env_lookup: Box::new(supervisor::env_bytes),
-                };
-                &vm_context
-            }
-            None => context,
+    let context = match crate::state::data_dir(&context.env_settings, context.home.as_deref())
+        .ok()
+        .and_then(|dir| crate::platform::macos::vm::VmPlatform::new(&dir).ok())
+    {
+        Some(platform) => {
+            vm_context = supervisor::Context {
+                platform: Box::new(platform),
+                env_settings: context.env_settings.clone(),
+                cwd: context.cwd.clone(),
+                home: context.home.clone(),
+                env_lookup: Box::new(supervisor::env_bytes),
+            };
+            &vm_context
         }
-    } else {
-        context
+        None => context,
     };
     let report = match supervisor::doctor(context, args) {
         Ok(report) => report,
@@ -1445,9 +1434,6 @@ fn doctor(context: &Context, args: &DoctorArgs) -> ExitCode {
     if args.json {
         print_json(&doctor_json(&report));
     } else {
-        if args.selection.profile.as_deref() == Some("none") {
-            crate::diag!("{PROFILE_NONE_DEPRECATION}");
-        }
         print_doctor_text(&report);
         if args.fix {
             print!("{}", doctor_fix_text(&report));
@@ -1850,7 +1836,7 @@ fn doctor_fix_text(report: &DoctorReport) -> String {
         printed = true;
         let _ = writeln!(
             out,
-            "- delegated cgroup v2 scope (needed for memory/pids/cpu limits and `--profile none`):"
+            "- delegated cgroup v2 scope (needed for memory/pids/cpu limits):"
         );
         let _ = writeln!(out, "    sudo loginctl enable-linger \"$USER\"");
         let _ = writeln!(
@@ -2150,36 +2136,31 @@ fn run(context: &Context, args: &RunArgs, channels: supervisor::OperatorChannels
     #[cfg(target_os = "macos")]
     let context = {
         let explicit_vm = args.requests_vm();
-        let wants_none = args.policy.selection.profile.as_deref() == Some("none");
-        if explicit_vm || !wants_none {
-            let data_dir =
-                match crate::state::data_dir(&context.env_settings, context.home.as_deref()) {
-                    Ok(dir) => dir,
-                    Err(error) => return fail(&error),
+        let data_dir = match crate::state::data_dir(&context.env_settings, context.home.as_deref())
+        {
+            Ok(dir) => dir,
+            Err(error) => return fail(&error),
+        };
+        match crate::platform::macos::vm::VmPlatform::new(&data_dir) {
+            Ok(platform) => {
+                vm_context = supervisor::Context {
+                    platform: Box::new(platform),
+                    env_settings: context.env_settings.clone(),
+                    cwd: context.cwd.clone(),
+                    home: context.home.clone(),
+                    env_lookup: Box::new(supervisor::env_bytes),
                 };
-            match crate::platform::macos::vm::VmPlatform::new(&data_dir) {
-                Ok(platform) => {
-                    vm_context = supervisor::Context {
-                        platform: Box::new(platform),
-                        env_settings: context.env_settings.clone(),
-                        cwd: context.cwd.clone(),
-                        home: context.home.clone(),
-                        env_lookup: Box::new(supervisor::env_bytes),
-                    };
-                    &vm_context
-                }
-                Err(mut error) if explicit_vm => {
-                    // Discovery/verification failures describe host prerequisites,
-                    // not malformed CLI or policy input. No attempt exists yet.
-                    error.code = crate::records::ErrorCode::BackendUnavailable;
-                    error.stage = crate::records::ErrorStage::Probing;
-                    error.remediation = crate::records::Remediation::HostSetup;
-                    return fail(&error);
-                }
-                Err(_) => context,
+                &vm_context
             }
-        } else {
-            context
+            Err(mut error) if explicit_vm => {
+                // Discovery/verification failures describe host prerequisites,
+                // not malformed CLI or policy input. No attempt exists yet.
+                error.code = crate::records::ErrorCode::BackendUnavailable;
+                error.stage = crate::records::ErrorStage::Probing;
+                error.remediation = crate::records::Remediation::HostSetup;
+                return fail(&error);
+            }
+            Err(_) => context,
         }
     };
     let report = supervisor::run_with_channels(context, args, channels);
@@ -2220,9 +2201,6 @@ fn run(context: &Context, args: &RunArgs, channels: supervisor::OperatorChannels
         && !(args.quiet || report.quiet)
         && stderr_is_a_terminal()
     {
-        if args.policy.selection.profile.as_deref() == Some("none") && !args.label_only {
-            crate::diag!("{PROFILE_NONE_DEPRECATION}");
-        }
         // §8.3: the child's stderr is inherited without capture. Writing the
         // supervisor's own diagnostic into it would make the stream differ
         // from direct execution (X05), so the summary and the receipt line go

@@ -1679,7 +1679,7 @@ fn not_carried_reasons_are_in_the_reason_code_alphabet() {
 }
 
 #[test]
-fn build_and_none_refuse_with_their_own_reasons() {
+fn build_refuses_live_share_with_its_own_reason() {
     let build = snapshot(
         ProfileName::Build,
         PolicyDelta {
@@ -1690,17 +1690,6 @@ fn build_and_none_refuse_with_their_own_reasons() {
     assert_eq!(
         policy_refusal(&build).unwrap().0,
         "vm:build-profile-refuses-the-live-share"
-    );
-    let none = snapshot(
-        ProfileName::None,
-        PolicyDelta {
-            limits: wall(60),
-            ..PolicyDelta::default()
-        },
-    );
-    assert_eq!(
-        policy_refusal(&none).unwrap().0,
-        "vm:profile-unsupported:tool-and-agent-only"
     );
     assert!(
         not_carried_hint("limits.wall")

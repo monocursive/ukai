@@ -333,9 +333,8 @@ pub struct CredentialRmArgs {
 /// verb that resolves a plan takes these, `doctor` included.
 #[derive(Clone, Debug, Default, Args)]
 pub struct Selection {
-    /// Built-in profile name or a policy file path (`none` is deprecated and
-    /// scheduled for removal in 0.2.0; run unsandboxed commands directly instead).
-    #[arg(long, value_name = "agent|tool|build|none|FILE")]
+    /// Built-in profile name or a policy file path.
+    #[arg(long, value_name = "agent|tool|build|FILE")]
     pub profile: Option<String>,
     /// Launch profile name.
     #[arg(long, value_name = "NAME")]

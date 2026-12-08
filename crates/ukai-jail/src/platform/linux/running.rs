@@ -7,11 +7,7 @@
 //! launcher's error pipe, exec confirmation without an observer while the
 //! target runs, the wall, the cooperative grace and the forced stop, the
 //! order of a run's events, the release and the observer summary. The
-//! contained boundary ([`super::boundary`]) and `none`
-//! ([`super::uncontained`]) both run as a [`Run`], so a fix to any of these
-//! reaches both. One rule is not shared: at the target's end without an
-//! observer, `none` also confirms the exec from its own exact wait status
-//! of the target, which the contained boundary does not have.
+//! contained boundary ([`super::boundary`]) runs as a [`Run`].
 
 use std::collections::VecDeque;
 use std::os::fd::{AsRawFd as _, OwnedFd};

@@ -301,11 +301,6 @@ fn j5_build_records_pass_the_frozen_contract() {
     observed_profile(ProfileName::Build);
 }
 
-#[test]
-fn j5_none_records_pass_the_frozen_contract() {
-    observed_profile(ProfileName::None);
-}
-
 /// `agent` adds the proxy source (an allowed and a denied request, §10) and
 /// the mediator's audit results: a connect to a host Unix socket in the
 /// workspace, refused as an `fs.deny` of `net.connect` (§11.2, §11.4).
@@ -1193,18 +1188,6 @@ fn j5_r03_a_wall_fires_on_time_while_a_stalled_consumer_holds_a_partial_frame() 
 // the schema accepts those tuples; these runs show the real jail writes them,
 // each held to the whole frozen contract.
 
-fn error_codes(receipt: &Value) -> Vec<String> {
-    receipt["errors"]
-        .as_array()
-        .map(|errors| {
-            errors
-                .iter()
-                .filter_map(|error| error["code"].as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// A private workspace in `jail`'s root.
 fn private_workspace(jail: &Jail) -> PathBuf {
     let workspace = jail.root().join("workspace");
@@ -1272,141 +1255,6 @@ fn j5_r01_a_refusal_before_the_boundary_carries_integrity_pending() {
     let refused = run.control_kind("refused");
     assert_eq!(refused.len(), 1, "{:?}", control_kinds(&run));
     assert_eq!(refused[0]["receipt_phase"], "refused");
-}
-
-/// A cgroup this test creates beside the attempt leaves under the operator's
-/// delegated subtree: the kind of cgroup an uncontained child can create for
-/// itself and move into. Removed with the test; only the attempt's own target
-/// is ever in it.
-struct Destination {
-    path: PathBuf,
-}
-
-impl Destination {
-    fn new(tag: &str) -> Destination {
-        let root = ukai_jail::platform::linux::cgroup::delegated_root(ukai_jail::state::real_uid())
-            .expect("the delegated subtree exists");
-        let path = root.join(format!("ukai-j5c-{tag}-{}", std::process::id()));
-        std::fs::create_dir(&path).expect("a destination cgroup");
-        Destination { path }
-    }
-}
-
-impl Drop for Destination {
-    fn drop(&mut self) {
-        // Only the attempt's own target can be here: the test made this cgroup.
-        if populated(&self.path) {
-            let _ = std::fs::write(self.path.join("cgroup.kill"), "1");
-            let _ = common::within(common::KILL_BOUND, || !populated(&self.path));
-        }
-        let _ = std::fs::remove_dir(&self.path);
-    }
-}
-
-fn populated(cgroup: &Path) -> bool {
-    std::fs::read_to_string(cgroup.join("cgroup.events"))
-        .is_ok_and(|events| events.lines().any(|line| line == "populated 1"))
-}
-
-/// The attempt leaf a receipt registered, removed once it is checked to be
-/// that leaf (its pinned inode) and empty: the jail retains it after a loss
-/// (§14.2), so the test that caused the loss removes it.
-fn remove_retained_leaf(receipt: &Value) {
-    use std::os::unix::fs::MetadataExt as _;
-    let leaf = &receipt["lifetime"]["native"]["details"]["execution_cgroup"];
-    let path = PathBuf::from(leaf["path"].as_str().expect("a leaf path"));
-    let inode = leaf["inode"].as_u64().expect("a leaf inode");
-    if std::fs::metadata(&path).is_ok_and(|meta| meta.ino() == inode) && !populated(&path) {
-        std::fs::remove_dir(&path).expect("the empty retained leaf is removed");
-    }
-}
-
-/// The §13.2 lost tuple: no tree result or time, never settled, cleanup never
-/// complete, and the unknown tree reported.
-fn assert_lost_tuple(receipt: &Value) {
-    assert_ne!(receipt["phase"], "settled", "{receipt:#}");
-    assert_eq!(receipt["containment"], "none");
-    assert_eq!(receipt["child_protection"], "unprotected");
-    let lifetime = &receipt["lifetime"];
-    assert_eq!(lifetime["integrity"], "lost", "{receipt:#}");
-    assert_eq!(lifetime["boundary"], "supervisor_cgroup");
-    assert_eq!(lifetime["verification_scope"], "registered_boundary");
-    assert_eq!(lifetime["tree_empty"], Value::Null);
-    assert_eq!(lifetime["verified_at"], Value::Null);
-    assert_ne!(receipt["state_cleanup"], "complete");
-}
-
-/// R01.5, integrity lost: a `none` target moves itself out of its leaf into a
-/// cgroup of its own and stays alive until the test lets it exit 7. The
-/// escape reaches the receipt while it runs (§9.3, P7), and the final receipt
-/// keeps the lost tuple with the target's own exit.
-#[test]
-fn j5_r01_a_detected_escape_carries_integrity_lost() {
-    if !common::profile_live(ProfileName::None) {
-        return;
-    }
-    let destination = Destination::new("escape");
-    let jail = Jail::new().expect("a private harness");
-    let workspace = private_workspace(&jail);
-    let moved = jail.root().join("moved");
-    let go = jail.root().join("go");
-    let code = format!(
-        "import os, time\n\
-         open({dest:?}, 'w').write('0')\n\
-         open({moved:?}, 'w').write(str(os.getpid()))\n\
-         for _ in range(3000):\n\
-         \x20   if os.path.exists({go:?}): break\n\
-         \x20   time.sleep(0.01)\n\
-         os._exit(7)\n",
-        dest = destination.path.join("cgroup.procs").to_str().unwrap(),
-        moved = moved.to_str().unwrap(),
-        go = go.to_str().unwrap(),
-    );
-    let spawned = jail
-        .arg("run")
-        .args(["--profile", "none", "--observe", "off", "--workspace"])
-        .arg(&workspace)
-        .trace()
-        .control()
-        .receipt()
-        .target([PYTHON, "-c", &code])
-        .spawn()
-        .expect("the jail starts");
-    let mut running = Value::Null;
-    let lost = common::within(common::SETTLE_BOUND, || {
-        running = spawned.receipt_value().unwrap_or(Value::Null);
-        running["lifetime"]["integrity"] == "lost"
-    });
-    assert!(
-        lost,
-        "no receipt recorded the escape; the latest: {running:#}"
-    );
-    // While the target runs, from the receipt written when the loss was seen.
-    assert!(moved.exists() && !go.exists());
-    assert_lost_tuple(&running);
-    assert_eq!(running["phase"], "enforced", "{running:#}");
-    assert_eq!(running["outcome"]["kind"], "pending", "{running:#}");
-    std::fs::write(&go, b"").unwrap();
-    let run = spawned.wait().expect("the jail ends");
-    common::assert_run_records(&run);
-    assert_eq!(run.code(), Some(1), "{}", explain(&run));
-    let last = run
-        .receipts()
-        .into_iter()
-        .max_by_key(|receipt| receipt["revision"].as_u64().unwrap_or(0))
-        .expect("a receipt");
-    assert_lost_tuple(&last);
-    assert_eq!(last["phase"], "enforced");
-    assert_eq!(last["exec_observed"], true);
-    assert_eq!(last["outcome"]["kind"], "exited", "{last:#}");
-    assert_eq!(last["outcome"]["code"], 7);
-    assert!(
-        error_codes(&last).iter().any(|code| code == "tree_unknown"),
-        "{last:#}"
-    );
-    assert!(run.control_kind("settled").is_empty());
-    assert_eq!(run.control_kind("unsettled").len(), 1);
-    remove_retained_leaf(&last);
 }
 
 /// R01.5, verified settlement with unknown outcome when a non-traced target

@@ -235,13 +235,8 @@ fn r04(profile: &str, evidence: &str) {
     assert_eq!(settled["observer"]["sources"]["audit"], "degraded");
     assert_eq!(settled["observer"]["attached"], true);
     // The label is the profile's, loss or not.
-    let (containment, protection) = if profile == "none" {
-        ("none", "unprotected")
-    } else {
-        ("enforced", "enforced")
-    };
-    assert_eq!(settled["containment"], containment, "{label}");
-    assert_eq!(settled["child_protection"], protection, "{label}");
+    assert_eq!(settled["containment"], "enforced", "{label}");
+    assert_eq!(settled["child_protection"], "enforced", "{label}");
     // The trace says what was lost, in a gap note.
     let notes = gap_notes(&run, "entry_abandoned");
     assert_eq!(notes.len(), 1, "{label}: one gap note: {notes:#?}");
@@ -259,18 +254,8 @@ fn j4_r04_ptrace_loss_strict_tool() {
 }
 
 #[test]
-fn j4_r04_ptrace_loss_strict_none() {
-    r04("none", "strict");
-}
-
-#[test]
 fn j4_r04_ptrace_loss_best_effort_tool() {
     r04("tool", "best-effort");
-}
-
-#[test]
-fn j4_r04_ptrace_loss_best_effort_none() {
-    r04("none", "best-effort");
 }
 
 /// R04, the settlement case: a call still in flight when the tree is torn
@@ -347,18 +332,8 @@ fn j4_r04_a_call_in_flight_at_teardown_is_loss_tool() {
 }
 
 #[test]
-fn j4_r04_a_call_in_flight_at_teardown_is_loss_none() {
-    teardown_loss("none", "strict");
-}
-
-#[test]
 fn j4_r04_a_call_in_flight_at_teardown_is_loss_best_effort_tool() {
     teardown_loss("tool", "best-effort");
-}
-
-#[test]
-fn j4_r04_a_call_in_flight_at_teardown_is_loss_best_effort_none() {
-    teardown_loss("none", "best-effort");
 }
 
 // ===========================================================================
@@ -749,11 +724,6 @@ fn j4_o05_attach_failure_refuses_in_best_effort_tool() {
     attach_failure("tool");
 }
 
-#[test]
-fn j4_o05_attach_failure_refuses_in_best_effort_none() {
-    attach_failure("none");
-}
-
 /// O05: "Directory-operation losses degrade fs.write." Every directory-entry
 /// variant of the closed set, made while a parked open holds the only
 /// in-flight slot the seam leaves: each one ran, none could be followed,
@@ -762,7 +732,7 @@ fn j4_o05_attach_failure_refuses_in_best_effort_none() {
 #[test]
 fn j4_o05_directory_operation_losses_degrade_fs_write() {
     let _serial = serial();
-    for profile in ["tool", "none"] {
+    for profile in ["tool", "agent"] {
         if !live(profile) {
             return;
         }
@@ -906,11 +876,6 @@ fn j4_o05_denied_connect_counts_only_in_fs_deny_tool() {
 }
 
 #[test]
-fn j4_o05_denied_connect_counts_only_in_fs_deny_none() {
-    denied_connect("none");
-}
-
-#[test]
 fn j4_o05_denied_connect_counts_only_in_fs_deny_agent() {
     denied_connect("agent");
 }
@@ -930,7 +895,7 @@ fn j4_o05_denied_connect_counts_only_in_fs_deny_agent() {
 #[test]
 fn j4_observer_plan_is_recorded() {
     let _serial = serial();
-    for profile in ["tool", "none"] {
+    for profile in ["tool", "agent"] {
         if !live(profile) {
             return;
         }

@@ -442,17 +442,6 @@ fn bit(signal: libc::c_int) -> u64 {
     1u64 << (signal - 1)
 }
 
-/// The process state letter of `/proc/<pid>/stat` (`Z` for a zombie).
-fn state(pid: i32) -> Option<char> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .next()?
-        .chars()
-        .next()
-}
-
 /// The child of `parent` that ignores SIGTERM, found once it has set that
 /// disposition, with a pidfd opened on it and its identity rechecked after
 /// the open (so the pidfd cannot name a recycled pid).
@@ -879,14 +868,7 @@ fn l01_a_sigterm_ignoring_descendant_is_dead_before_settlement_is_announced() {
     if !common::live() {
         return;
     }
-    // `none` without observation first: there the supervisor's leaf kill is
-    // the only mechanism, so a mutation of it fails the first `none` leg.
-    for (profile, observe) in [
-        ("tool", "on"),
-        ("tool", "off"),
-        ("none", "off"),
-        ("none", "on"),
-    ] {
+    for (profile, observe) in [("tool", "on"), ("tool", "off")] {
         let (jail, _) = case(profile);
         let mut attempt = Attempt::start(
             jail.args(["--observe", observe]).target(tree("plain")),
@@ -913,12 +895,7 @@ fn l01_a_sigterm_ignoring_descendant_is_dead_before_settlement_is_announced() {
         );
         assert_eq!(terminal["kind"], "settled", "{profile} observe {observe}");
         let receipt = final_receipt(&run);
-        let scope = if profile == "none" {
-            "registered_boundary"
-        } else {
-            "attempt_tree"
-        };
-        assert_verified(&receipt, scope);
+        assert_verified(&receipt, "attempt_tree");
         assert_eq!(receipt["outcome"]["kind"], "exited", "{receipt:#}");
         assert_eq!(receipt["outcome"]["code"], 0);
         assert_eq!(run.code(), Some(0));
@@ -1034,7 +1011,7 @@ fn x07_a_leaf_that_cannot_be_verified_empty_is_never_claimed_empty() {
     if !common::live() {
         return;
     }
-    for (profile, observe) in [("tool", "on"), ("none", "off"), ("none", "on")] {
+    for (profile, observe) in [("tool", "on"), ("tool", "off")] {
         let (jail, _) = case(profile);
         let mut attempt = Attempt::start(
             jail.args(["--observe", observe]).target(tree("plain")),
@@ -1111,81 +1088,7 @@ print(f"burst forked={len(pids)} reaped_ok={ok}", flush=True)
 sys.exit(0 if ok == n else 1)
 "#;
 
-/// The target: fork `n` children that exit at once, wait until every one is
-/// a zombie (reaped by nobody), and exit 0, orphaning all `n` zombies.
-const ORPHANS: &str = r#"
-import os, sys, time
-n = int(sys.argv[1])
-pids = []
-for _ in range(n):
-    pid = os.fork()
-    if pid == 0:
-        os._exit(0)
-    pids.append(pid)
-def zombie(pid):
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
-    except OSError:
-        return False
-deadline = time.monotonic() + 20
-while not all(zombie(pid) for pid in pids):
-    if time.monotonic() > deadline:
-        sys.exit(3)
-    time.sleep(0.01)
-print(f"orphans={len(pids)}", flush=True)
-os._exit(0)
-"#;
-
 const BURST_SIZE: usize = 120;
-
-/// While it lives, this process adopts orphans (it is a child subreaper), so
-/// whatever a supervisor leaves behind when it exits comes back here to be
-/// counted. Children the process already had are not counted.
-///
-/// The flag and the list of children belong to the whole process, so only a
-/// process with no other test in it may hold one ([`l01_fork_burst_none_helper`]).
-struct Subreaper {
-    before: Vec<i32>,
-}
-
-impl Subreaper {
-    fn start() -> Subreaper {
-        // SAFETY: prctl with integer arguments only.
-        let rc = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
-        assert_eq!(rc, 0);
-        Subreaper {
-            before: Subreaper::children(),
-        }
-    }
-
-    fn children() -> Vec<i32> {
-        children(i32::try_from(std::process::id()).expect("a pid fits pid_t"))
-    }
-
-    /// Every child of this process that it did not have at the start, with
-    /// its state letter.
-    fn adopted(&self) -> Vec<(i32, Option<char>)> {
-        Subreaper::children()
-            .into_iter()
-            .filter(|pid| !self.before.contains(pid))
-            .map(|pid| (pid, state(pid)))
-            .collect()
-    }
-}
-
-impl Drop for Subreaper {
-    fn drop(&mut self) {
-        // Reap whatever was handed over, then stop adopting.
-        for (pid, _) in self.adopted() {
-            let mut status = 0;
-            // SAFETY: `pid` is this process's own child.
-            unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
-        }
-        // SAFETY: prctl with integer arguments only.
-        unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0) };
-    }
-}
 
 /// L01.7: a fork burst is fully reaped.
 ///
@@ -1234,64 +1137,6 @@ fn l01_a_fork_burst_is_fully_reaped() {
     assert!(
         clean_exits > BURST_SIZE,
         "the observer witnessed {clean_exits} clean exits for {BURST_SIZE} children and the target"
-    );
-
-    for observe in ["on", "off"] {
-        let output = common::helper_command(NONE_BURST_HELPER)
-            .env(NONE_BURST_OBSERVE, observe)
-            .output()
-            .expect("the helper runs");
-        common::assert_helper_ran(NONE_BURST_HELPER, &output);
-    }
-}
-
-/// The `none` half of [`l01_a_fork_burst_is_fully_reaped`].
-const NONE_BURST_HELPER: &str = "l01_fork_burst_none_helper";
-/// The `--observe` value the helper runs with.
-const NONE_BURST_OBSERVE: &str = "UKAI_L01_BURST_OBSERVE";
-
-/// The `none` half of L01.7 for one `--observe` value, in a process whose
-/// only child is the attempt's supervisor.
-///
-/// A child subreaper is a property of the whole process, and so is its list
-/// of children. Inside the test binary every test running beside this one
-/// adds children of its own (supervisors, alive or exited and not yet
-/// waited for), and their orphans would be adopted here while the flag is
-/// set: counting every child the process did not have at the start counted
-/// those too, and reaping what was handed over could take another test's
-/// exit status. Here nothing else runs, so whatever the supervisor leaves
-/// when it exits is what it failed to reap.
-#[test]
-#[ignore = "subprocess run by l01_a_fork_burst_is_fully_reaped"]
-fn l01_fork_burst_none_helper() {
-    if !common::running_helper(NONE_BURST_HELPER) {
-        return;
-    }
-    assert!(common::live(), "the parent test found this host live");
-    let observe =
-        std::env::var(NONE_BURST_OBSERVE).unwrap_or_else(|_| panic!("{NONE_BURST_OBSERVE} is set"));
-    let subreaper = Subreaper::start();
-    let (jail, _) = case("none");
-    let attempt = Attempt::start(
-        jail.args(["--observe", &observe])
-            .target([PYTHON, "-c", ORPHANS, &BURST_SIZE.to_string()]),
-        false,
-    );
-    let (run, _) = attempt.finish();
-    let left = subreaper.adopted();
-    drop(subreaper);
-    assert_eq!(run.code(), Some(0), "stderr: {}", run.stderr_text());
-    assert!(
-        run.stdout_text().contains(&format!("orphans={BURST_SIZE}")),
-        "{}",
-        run.stdout_text()
-    );
-    let receipt = final_receipt(&run);
-    assert_verified(&receipt, "registered_boundary");
-    assert!(
-        left.is_empty(),
-        "observe {observe}: the supervisor exited leaving {} process(es) unreaped: {left:?}",
-        left.len()
     );
 }
 
@@ -1382,57 +1227,6 @@ fn l01_a_fork_storm_stopped_mid_flight_ends_at_verified_tree_death() {
     eprintln!(
         "L01.8: {first} then {second} refused forks before the stop; init dead {took:?} after it"
     );
-}
-
-// ===========================================================================
-// L01: operator signals to a `none` supervisor (L01.4, L01.11)
-// ===========================================================================
-
-/// L01.4 and L01.11: operator INT, TERM and HUP to the supervisor of a `none`
-/// run whose leaf is intact end the tree at verified death: the target dies
-/// of the cooperative stop, its SIGTERM-ignoring descendant of the kill of
-/// the leaf, both within §9.3's budgets of the signal and before `settled`
-/// is announced, observation on and off.
-#[test]
-fn l01_operator_int_term_and_hup_each_end_a_none_tree_at_verified_death() {
-    if !common::live() {
-        return;
-    }
-    for observe in ["off", "on"] {
-        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            let name = signal_name(signal);
-            let (jail, _) = case("none");
-            let mut attempt = Attempt::start(
-                jail.args(["--observe", observe]).target(tree("plain")),
-                false,
-            );
-            attempt.await_kind("exec_confirmed");
-            let tree = started_tree(&attempt.receipt());
-            assert_real_supervisor_catches(&attempt, signal);
-            let sent = Instant::now();
-            signal_supervisor(&attempt, signal);
-            if await_death_by(&tree.launcher, sent, STOP_BOUND).is_none() {
-                attempt.fail(&format!(
-                    "{name} observe {observe}: the target outlived the stop"
-                ));
-            }
-            let terminal = attempt.await_terminal();
-            let alive = !dead(&tree.descendant);
-            if alive {
-                kill_by_pidfd(&tree.descendant, libc::SIGKILL);
-            }
-            let (run, _) = attempt.finish();
-            assert!(
-                !alive,
-                "{name} observe {observe}: the descendant {} was alive at `{}`",
-                tree.descendant_pid, terminal["kind"]
-            );
-            assert_eq!(terminal["kind"], "settled", "{name} observe {observe}");
-            let receipt = final_receipt(&run);
-            assert_verified(&receipt, "registered_boundary");
-            assert_eq!(receipt["outcome"]["cause"], "operator_signal");
-        }
-    }
 }
 
 // ===========================================================================
@@ -1974,12 +1768,8 @@ fn shifted_wall_run(
     }
 }
 
-fn scope_of(profile: &str) -> &'static str {
-    if profile == "none" {
-        "registered_boundary"
-    } else {
-        "attempt_tree"
-    }
+fn scope_of(_profile: &str) -> &'static str {
+    "attempt_tree"
 }
 
 fn assert_wall_expired(profile: &str, receipt: &Value) {
@@ -2011,166 +1801,162 @@ fn l04_the_execution_wall_follows_the_boot_clock_across_a_suspend_sized_jump() {
     if !common::live() {
         return;
     }
-    for profile in ["tool", "none"] {
-        let run = shifted_wall_run(profile, "20s", libc::CLOCK_BOOTTIME, TWO_MINUTES_NS);
-        assert_wall_expired(profile, &run.receipt);
-        assert!(
-            run.from_shift < Duration::from_secs(8),
-            "{profile}: the wall ignored a two-minute CLOCK_BOOTTIME advance: it expired {:?} \
-             after it",
-            run.from_shift
-        );
-        eprintln!(
-            "L04.4/L04.6 {profile}: wall expired {:?} after the boot clock advanced",
-            run.from_shift
-        );
-    }
+    let profile = "tool";
+    let run = shifted_wall_run(profile, "20s", libc::CLOCK_BOOTTIME, TWO_MINUTES_NS);
+    assert_wall_expired(profile, &run.receipt);
+    assert!(
+        run.from_shift < Duration::from_secs(8),
+        "{profile}: the wall ignored a two-minute CLOCK_BOOTTIME advance: it expired {:?} \
+         after it",
+        run.from_shift
+    );
+    eprintln!(
+        "L04.4/L04.6 {profile}: wall expired {:?} after the boot clock advanced",
+        run.from_shift
+    );
 }
 
-/// L04.5, for `tool` and `none`: the wall deadline ignores wall-clock
-/// adjustments. A 6 s wall; right after exec the shim steps only
-/// CLOCK_REALTIME by an hour forward, and in a second run an hour back. Both
-/// walls expire on time: not before 6 s after the test's own instant taken
-/// just before the release (a deadline on the stepped clock would expire at
-/// once forward, or never backward; nothing may expire before its value),
-/// and within the wall plus §9.3's budgets.
+/// L04.5: the wall deadline ignores wall-clock adjustments. A 6 s wall;
+/// right after exec the shim steps only CLOCK_REALTIME by an hour forward,
+/// and in a second run an hour back. Both walls expire on time: not before
+/// 6 s after the test's own instant taken just before the release (a
+/// deadline on the stepped clock would expire at once forward, or never
+/// backward; nothing may expire before its value), and within the wall plus
+/// §9.3's budgets.
 #[test]
 fn l04_the_execution_wall_ignores_wall_clock_steps() {
     if !common::live() {
         return;
     }
     let wall = Duration::from_secs(6);
-    for profile in ["tool", "none"] {
-        for offset in [HOUR_NS, -HOUR_NS] {
-            let run = shifted_wall_run(profile, "6s", libc::CLOCK_REALTIME, offset);
-            assert_wall_expired(profile, &run.receipt);
-            assert!(
-                run.from_release >= wall && run.from_release < wall + STOP_BOUND,
-                "{profile}: a {}h wall-clock step moved the 6 s wall: it expired {:?} after the \
-                 release",
-                offset / HOUR_NS,
-                run.from_release
-            );
-            eprintln!(
-                "L04.5 {profile}: {}h step, wall expired {:?} after the release",
-                offset / HOUR_NS,
-                run.from_release
-            );
-        }
+    let profile = "tool";
+    for offset in [HOUR_NS, -HOUR_NS] {
+        let run = shifted_wall_run(profile, "6s", libc::CLOCK_REALTIME, offset);
+        assert_wall_expired(profile, &run.receipt);
+        assert!(
+            run.from_release >= wall && run.from_release < wall + STOP_BOUND,
+            "{profile}: a {}h wall-clock step moved the 6 s wall: it expired {:?} after the \
+             release",
+            offset / HOUR_NS,
+            run.from_release
+        );
+        eprintln!(
+            "L04.5 {profile}: {}h step, wall expired {:?} after the release",
+            offset / HOUR_NS,
+            run.from_release
+        );
     }
 }
 
-/// L04.4, the stop grace (§6.4 puts "stop budgets" on CLOCK_BOOTTIME), for
-/// `tool` and `none`. The target catches SIGTERM and goes on, so after an
-/// operator SIGTERM only the forced stop ends it, after the 2 s grace. The
-/// moment the target reports that the cooperative SIGTERM reached it (the
-/// supervisor records the grace's start before sending it), the shim advances
-/// only CLOCK_BOOTTIME by two minutes: a grace on the boot clock is over at
-/// once and the target is SIGKILLed within a second of the jump; a grace on
-/// CLOCK_MONOTONIC would still wait out its ~2 s.
+/// L04.4, the stop grace (§6.4 puts "stop budgets" on CLOCK_BOOTTIME). The
+/// target catches SIGTERM and goes on, so after an operator SIGTERM only the
+/// forced stop ends it, after the 2 s grace. The moment the target reports
+/// that the cooperative SIGTERM reached it (the supervisor records the
+/// grace's start before sending it), the shim advances only CLOCK_BOOTTIME
+/// by two minutes: a grace on the boot clock is over at once and the target
+/// is SIGKILLed within a second of the jump; a grace on CLOCK_MONOTONIC
+/// would still wait out its ~2 s.
 #[test]
 fn l04_the_stop_grace_follows_the_boot_clock() {
     if !common::live() {
         return;
     }
-    for profile in ["tool", "none"] {
-        let (jail, workspace) = case(profile);
-        let trigger = jail.root().join("clock-trigger");
-        let caught = workspace.join("caught-term");
-        let jail = shimmed(jail, &trigger, libc::CLOCK_BOOTTIME, TWO_MINUTES_NS).target([
-            PYTHON,
-            "-c",
-            TREE,
-            "catch",
-            caught.to_str().expect("UTF-8"),
-        ]);
-        let mut attempt = Attempt::start(jail, false);
-        attempt.await_kind("exec_confirmed");
-        let tree = started_tree(&attempt.receipt());
-        common::eventually_some("the target to catch SIGTERM", common::STEP_BOUND, || {
-            signal_mask(tree.launcher_pid, "SigCgt")
-                .is_some_and(|mask| mask & bit(libc::SIGTERM) != 0)
-                .then_some(())
-        });
-        signal_supervisor(&attempt, libc::SIGTERM);
-        common::eventually_some(
-            "the cooperative SIGTERM to reach the target",
-            common::STEP_BOUND,
-            || caught.exists().then_some(()),
-        );
-        let shifted = Instant::now();
-        std::fs::write(&trigger, b"").expect("the trigger");
-        let Some(took) = await_death_by(&tree.launcher, shifted, STOP_BOUND) else {
-            attempt.fail(&format!("{profile}: the target outlived the forced stop"));
-        };
-        if await_death_by(&tree.descendant, shifted, STOP_BOUND).is_none() {
-            attempt.fail(&format!(
-                "{profile}: the descendant outlived the forced stop"
-            ));
-        }
-        let terminal = attempt.await_terminal();
-        let (run, _) = attempt.finish();
-        assert_eq!(terminal["kind"], "settled", "{profile}: {terminal}");
-        let receipt = final_receipt(&run);
-        assert_verified(&receipt, scope_of(profile));
-        assert_eq!(receipt["outcome"]["cause"], "operator_signal");
-        assert!(
-            took < Duration::from_secs(1),
-            "{profile}: the stop grace ignored a two-minute CLOCK_BOOTTIME advance: the forced \
-             stop came {took:?} after it"
-        );
-        eprintln!("L04.4 {profile}: forced stop {took:?} after the boot clock advanced");
+    let profile = "tool";
+    let (jail, workspace) = case(profile);
+    let trigger = jail.root().join("clock-trigger");
+    let caught = workspace.join("caught-term");
+    let jail = shimmed(jail, &trigger, libc::CLOCK_BOOTTIME, TWO_MINUTES_NS).target([
+        PYTHON,
+        "-c",
+        TREE,
+        "catch",
+        caught.to_str().expect("UTF-8"),
+    ]);
+    let mut attempt = Attempt::start(jail, false);
+    attempt.await_kind("exec_confirmed");
+    let tree = started_tree(&attempt.receipt());
+    common::eventually_some("the target to catch SIGTERM", common::STEP_BOUND, || {
+        signal_mask(tree.launcher_pid, "SigCgt")
+            .is_some_and(|mask| mask & bit(libc::SIGTERM) != 0)
+            .then_some(())
+    });
+    signal_supervisor(&attempt, libc::SIGTERM);
+    common::eventually_some(
+        "the cooperative SIGTERM to reach the target",
+        common::STEP_BOUND,
+        || caught.exists().then_some(()),
+    );
+    let shifted = Instant::now();
+    std::fs::write(&trigger, b"").expect("the trigger");
+    let Some(took) = await_death_by(&tree.launcher, shifted, STOP_BOUND) else {
+        attempt.fail(&format!("{profile}: the target outlived the forced stop"));
+    };
+    if await_death_by(&tree.descendant, shifted, STOP_BOUND).is_none() {
+        attempt.fail(&format!(
+            "{profile}: the descendant outlived the forced stop"
+        ));
     }
+    let terminal = attempt.await_terminal();
+    let (run, _) = attempt.finish();
+    assert_eq!(terminal["kind"], "settled", "{profile}: {terminal}");
+    let receipt = final_receipt(&run);
+    assert_verified(&receipt, scope_of(profile));
+    assert_eq!(receipt["outcome"]["cause"], "operator_signal");
+    assert!(
+        took < Duration::from_secs(1),
+        "{profile}: the stop grace ignored a two-minute CLOCK_BOOTTIME advance: the forced \
+         stop came {took:?} after it"
+    );
+    eprintln!("L04.4 {profile}: forced stop {took:?} after the boot clock advanced");
 }
 
-/// L04.4, the preparation budget (§8.2's 30 s, on CLOCK_BOOTTIME by §6.4),
-/// for `tool` and `none`. The owner binds the attempt id, so the execution
-/// leaf's path is known in advance; the shim's trigger is that path, so the
-/// boot clock alone jumps two minutes the moment the supervisor creates its
-/// leaf, in the middle of preparation. The attempt refuses before `prepared`
-/// with `prepare_timeout` and remediation `retry` (not a host-setup failure of
-/// whatever step was waiting when the budget ran out); a preparation budget
-/// on CLOCK_MONOTONIC would reach `prepared`.
+/// L04.4, the preparation budget (§8.2's 30 s, on CLOCK_BOOTTIME by §6.4).
+/// The owner binds the attempt id, so the execution leaf's path is known in
+/// advance; the shim's trigger is that path, so the boot clock alone jumps
+/// two minutes the moment the supervisor creates its leaf, in the middle of
+/// preparation. The attempt refuses before `prepared` with `prepare_timeout`
+/// and remediation `retry` (not a host-setup failure of whatever step was
+/// waiting when the budget ran out); a preparation budget on CLOCK_MONOTONIC
+/// would reach `prepared`.
 #[test]
 fn l04_the_preparation_budget_follows_the_boot_clock() {
     if !common::live() {
         return;
     }
-    for profile in ["tool", "none"] {
-        let id = attempt_id();
-        let uid = ukai_jail::state::real_uid();
-        let leaf = ukai_jail::platform::linux::cgroup::delegated_root(uid)
-            .expect("the reference host delegates a cgroup subtree")
-            .join(format!("ukai-{id}.leaf"));
-        let (jail, _) = case(profile);
-        let jail = shimmed(jail, &leaf, libc::CLOCK_BOOTTIME, TWO_MINUTES_NS)
-            .args(["--attempt-id", &id])
-            .target(["/bin/true"]);
-        let mut attempt = Attempt::start(jail, true);
-        let Some(first) = attempt.next() else {
-            attempt.fail(&format!("{profile}: no control message at all"));
-        };
-        if first["kind"] != "refused" {
-            attempt.fail(&format!(
-                "{profile}: preparation went on past its budget: {first}"
-            ));
-        }
-        let (run, _) = attempt.finish();
-        let _ = gc_output(&run);
-        let receipt = final_receipt(&run);
-        let error = &receipt["outcome"]["error"];
-        eprintln!("L04.4 preparation {profile}: refused with {error}");
-        assert_eq!(run.code(), Some(125), "{profile}: {}", run.stderr_text());
-        assert_eq!(error["code"], "prepare_timeout", "{profile}: {receipt:#}");
-        assert_eq!(
-            error["remediation_category"], "retry",
-            "{profile}: {error:#}"
-        );
-        assert!(
-            !leaf.exists(),
-            "{profile}: the attempt's leaf was left behind"
-        );
+    let profile = "tool";
+    let id = attempt_id();
+    let uid = ukai_jail::state::real_uid();
+    let leaf = ukai_jail::platform::linux::cgroup::delegated_root(uid)
+        .expect("the reference host delegates a cgroup subtree")
+        .join(format!("ukai-{id}.leaf"));
+    let (jail, _) = case(profile);
+    let jail = shimmed(jail, &leaf, libc::CLOCK_BOOTTIME, TWO_MINUTES_NS)
+        .args(["--attempt-id", &id])
+        .target(["/bin/true"]);
+    let mut attempt = Attempt::start(jail, true);
+    let Some(first) = attempt.next() else {
+        attempt.fail(&format!("{profile}: no control message at all"));
+    };
+    if first["kind"] != "refused" {
+        attempt.fail(&format!(
+            "{profile}: preparation went on past its budget: {first}"
+        ));
     }
+    let (run, _) = attempt.finish();
+    let _ = gc_output(&run);
+    let receipt = final_receipt(&run);
+    let error = &receipt["outcome"]["error"];
+    eprintln!("L04.4 preparation {profile}: refused with {error}");
+    assert_eq!(run.code(), Some(125), "{profile}: {}", run.stderr_text());
+    assert_eq!(error["code"], "prepare_timeout", "{profile}: {receipt:#}");
+    assert_eq!(
+        error["remediation_category"], "retry",
+        "{profile}: {error:#}"
+    );
+    assert!(
+        !leaf.exists(),
+        "{profile}: the attempt's leaf was left behind"
+    );
 }
 
 // ===========================================================================

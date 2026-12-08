@@ -771,13 +771,7 @@ fn k34_a_recording_git_on_path_never_runs() {
 #[test]
 fn k34_home_its_ancestors_and_root_refuse_on_every_contained_run() {
     let fixture = Fixture::new();
-    let run = |cwd: &Path, argv: &[&str]| {
-        let mut platform = platform();
-        if argv.contains(&"none") {
-            platform = ScriptedPlatform::new("j12", sim::cgroup_boundary());
-        }
-        fixture.run(platform, cwd, argv)
-    };
+    let run = |cwd: &Path, argv: &[&str]| fixture.run(platform(), cwd, argv);
     let home = fixture.home.to_str().unwrap();
     let root = fixture.root.to_str().unwrap();
     for profile in ["agent", "tool", "build"] {
@@ -805,19 +799,6 @@ fn k34_home_its_ancestors_and_root_refuse_on_every_contained_run() {
             assert_eq!(report.exit_code, 125);
         }
     }
-    // `none` grants no workspace, so the check has nothing to protect.
-    let report = run(
-        &fixture.home,
-        &["run", "--profile", "none", "--", "/bin/true"],
-    );
-    assert!(
-        report
-            .error
-            .as_ref()
-            .is_none_or(|error| error.key_path.as_deref() != Some("--workspace")),
-        "{:?}",
-        report.error
-    );
     // A home that is itself a repository is what discovery would pick.
     mkdir(&fixture.home.join(".git"), 0o755);
     write(
@@ -1020,8 +1001,6 @@ fn k34_doctor_reports_a_home_workspace_and_checks_the_rest() {
             .unwrap();
         assert!(first.available, "{args:?}: {}", first.reason_code);
     }
-    let none = doctor(&fixture.home, &["--profile", "none"]);
-    assert!(none.workspace.is_none());
 }
 
 // ---------------------------------------------------------------------------

@@ -717,14 +717,8 @@ impl ExecutionCgroup {
     pub fn identity(&self) -> (u64, u64) {
         (self.device, self.inode)
     }
-    /// A leaf on an ordinary directory holding the control files, for tests
-    /// that drive one integrity check in process.
-    #[cfg(test)]
-    pub(crate) fn open_for_test(path: &Path) -> io::Result<Self> {
-        Self::open_created(path, &LimitsSnapshot::default())
-    }
-    /// [`Self::open_for_test`] with `limits` written into the fake leaf's
-    /// control files, so a test can make a counter read fail.
+    /// A leaf on an ordinary directory holding the control files with `limits`
+    /// written into them, so a test can make a counter read fail.
     #[cfg(test)]
     pub(crate) fn open_for_test_with(path: &Path, limits: &LimitsSnapshot) -> io::Result<Self> {
         Self::open_created(path, limits)

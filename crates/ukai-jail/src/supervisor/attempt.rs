@@ -38,7 +38,7 @@ use crate::platform::{
     Deadline, PlanRequest, PreparedExecution, PreparedPlan, ProxyDirHandoff, ReleaseFailure,
     RunEvent, RunningExecution, Sinks, StopReason, Teardown,
 };
-use crate::policy::{LimitKey, ProfileName};
+use crate::policy::LimitKey;
 use crate::records::{
     AttemptRecord, Containment, ControlKind, ErrorCode, ErrorStage, EvidenceMode, GateExpectation,
     JailError, JailRecord, Lifetime, Outcome, OutcomeKind, Phase, PolicyRecord, Receipt,
@@ -51,14 +51,9 @@ use crate::trace::TraceSink as _;
 /// refused receipt is written.
 ///
 /// Fields drop in declaration order, which is the order the run's end needs:
-/// the uncontained-run guard settles its markers after the run's tree (a
-/// local of [`Attempt::run`], so gone before any field) and through the
-/// persistence seam; the trace and control channels close before the
-/// persistence worker is waited for; the worker outlives every write.
+/// the trace and control channels close before the persistence worker is
+/// waited for; the worker outlives every write.
 pub(super) struct Attempt<'a> {
-    /// The uncontained-run markers of a `none` run, armed just before
-    /// release (audit 6 F1); they settle when this drops.
-    uncontained: Option<state::UncontainedRun>,
     ctx: &'a Context,
     args: &'a RunArgs,
     plan: Plan,
@@ -201,7 +196,6 @@ impl<'a> Attempt<'a> {
         claim_attempt(&attempt_dir, &attempt_id, ctx, test_seams.as_ref())?;
         let record = first_record(ctx, &plan, &attempt_id, argv_digest);
         Ok(Attempt {
-            uncontained: None,
             ctx,
             args,
             plan,
@@ -410,7 +404,7 @@ impl<'a> Attempt<'a> {
             release_own_stdout();
         }
         let boundary = prepared.execution.boundary();
-        apply_boundary(&mut self.record, &boundary, self.plan.profile());
+        apply_boundary(&mut self.record, &boundary);
         if let Some(applied) = prepared.execution.applied() {
             self.record.applied = applied;
         }
@@ -492,19 +486,6 @@ impl<'a> Attempt<'a> {
         // SAFETY: prctl(PR_SET_DUMPABLE, 0, ...) takes scalars only and cannot fail.
         unsafe {
             libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
-        }
-        // Audit 6 F1: an uncontained run makes everything on this host
-        // indistinguishable from something its child wrote, from the moment
-        // of release. Its live markers go down before release (a run that
-        // cannot write them does not start), so concurrent runs refuse every
-        // trusted file while it lives; they settle when this attempt drops,
-        // after the run's tree is gone, and every later run refuses trusted
-        // files that do not postdate that (`refuse_stale_trusted_file`).
-        if self.plan.profile() == ProfileName::None {
-            self.uncontained = Some(state::UncontainedRun::arm(
-                &[&self.plan.data_dir, &self.plan.config_dir],
-                self.attempt_id.as_str(),
-            )?);
         }
         // J12 §3.3 step 3: the last check before release. The resolved
         // program is walked to again under the install root's own handle,
@@ -795,20 +776,7 @@ impl<'a> Attempt<'a> {
         }
         // A detected integrity loss reaches the receipt now, not only at the
         // end.
-        let marker_vanished = self
-            .uncontained
-            .as_mut()
-            .is_some_and(state::UncontainedRun::verify_live);
-        if marker_vanished {
-            eprintln!(
-                "ukai-jail: warning: a live uncontained-run marker was deleted or left \
-                 unpinned while the run is live; it was rewritten, and the settled marker \
-                 will refuse every trusted configuration file until checked"
-            );
-        }
-        if !Integrity::Lost.is(&self.record.lifetime.integrity)
-            && (running.integrity_lost() || marker_vanished)
-        {
+        if !Integrity::Lost.is(&self.record.lifetime.integrity) && running.integrity_lost() {
             self.record.lifetime.integrity = Integrity::Lost.as_str().to_owned();
             self.record.lifetime.tree_empty = None;
             self.record.lifetime.verified_at = None;
@@ -1068,13 +1036,11 @@ impl<'a> Attempt<'a> {
             self.record.outcome = Outcome::exec_error(errno);
         }
         // §13.2 row 4, "true / timestamp only after teardown verification":
-        // every contained attempt verifies the teardown of a failed exec, so
-        // the refused receipt says what it established and vendor state can
-        // be removed.
-        if self.plan.profile().is_contained() {
-            let tree = running.wait_tree(TREE_BUDGET);
-            record_tree(&mut self.record, &tree);
-        }
+        // every attempt verifies the teardown of a failed exec, so the
+        // refused receipt says what it established and vendor state can be
+        // removed.
+        let tree = running.wait_tree(TREE_BUDGET);
+        record_tree(&mut self.record, &tree);
         // X04: the errno stays in `cause`; a missing interpreter, which the
         // kernel reports as ENOENT like a missing program, takes its own code
         // so the two differ in a machine field.
@@ -1871,12 +1837,6 @@ pub(super) fn first_record(
     argv_digest: Option<String>,
 ) -> AttemptRecord {
     let now = SystemTime::now();
-    let containment = if plan.profile().is_contained() {
-        Containment::Pending
-    } else {
-        // I08: `none` is unprotected in every receipt, including a refusal.
-        Containment::None
-    };
     AttemptRecord {
         attempt_id: attempt_id.as_str().to_owned(),
         revision: 1,
@@ -1902,10 +1862,10 @@ pub(super) fn first_record(
             // not the profile baseline every `tool` run gets.
             grants: plan.resolved.grants.clone(),
         },
-        containment,
+        containment: Containment::Pending,
         exec_observed: false,
         argv_digest,
-        applied: pending_applied(plan),
+        applied: pending_applied(),
         observer: CoverageSummary::unobserved().to_observer_record(),
         coverage: CoverageSummary::unobserved().to_coverage(),
         process: None,

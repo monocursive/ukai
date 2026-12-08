@@ -531,56 +531,6 @@ snapshot = '''
 }
 '''
 
-[[baseline]]
-profile = "none"
-digest = "sha256:9a7d052bb4bc088405831055721371295433b687ce75a6136e90e6ed16065e12"
-snapshot = '''
-{
-  "environment": {
-    "bindings": [],
-    "inherit_host": true
-  },
-  "filesystem": {
-    "deny_read": [],
-    "protected_coverage": "none",
-    "protected_segments": [],
-    "read_only": [],
-    "read_write": []
-  },
-  "launch": null,
-  "limits": {
-    "cpu": null,
-    "mem": null,
-    "pids": null,
-    "wall": {
-      "required": true,
-      "value": "7200000"
-    }
-  },
-  "network": {
-    "allow": [],
-    "mode": "host",
-    "ruleset": null,
-    "translation_prefixes": []
-  },
-  "observation": {
-    "evidence": "strict",
-    "mode": "off"
-  },
-  "platform": "linux",
-  "profile": "none",
-  "profile_version": 1,
-  "roots": {
-    "scratch": {
-      "kind": "managed"
-    },
-    "vendor_state": null,
-    "workspace": "/work"
-  },
-  "schema": "ukai.jail.policy-snapshot/1"
-}
-'''
-
 # The bubblewrap invocation each contained profile's plan renders to
 # (ukai_jail::platform::linux::freeze::backend_plans; generated on Linux)
 

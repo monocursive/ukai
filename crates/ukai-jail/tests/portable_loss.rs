@@ -380,8 +380,8 @@ impl Fixture {
             coverage,
             stops: Arc::default(),
             labels: Arc::default(),
-            contained: flags.contains(&"tool"),
-            proxy,
+            contained: true,
+            proxy: proxy || flags.contains(&"agent"),
         };
         let stops = Arc::clone(&script.stops);
         let labels = Arc::clone(&script.labels);
@@ -500,7 +500,7 @@ fn assert_coverage_is_honest(receipt: &Value) {
 /// loss, and the jail exits 1 with `evidence_lost`.
 #[test]
 fn j4_r04_strict_stops() {
-    for profile in ["none", "tool"] {
+    for profile in ["tool", "agent"] {
         let fixture = Fixture::new();
         let run = fixture.run(
             vec![RunEvent::ExecConfirmed, RunEvent::Poll, evidence_lost()],
@@ -538,7 +538,7 @@ fn j4_r04_strict_stops() {
 /// stderr diagnostic and the receipt still carry the loss.
 #[test]
 fn j4_r04_best_effort_runs_to_the_end_degraded_exits_with_the_child() {
-    for profile in ["none", "tool"] {
+    for profile in ["tool", "agent"] {
         let fixture = Fixture::new();
         let run = fixture.run(
             vec![RunEvent::ExecConfirmed, RunEvent::Poll, evidence_lost()],
@@ -579,7 +579,7 @@ fn j4_r04_best_effort_runs_to_the_end_degraded_exits_with_the_child() {
 
 #[test]
 fn best_effort_preserves_stdio_failure_after_an_evidence_loss() {
-    for profile in ["none", "tool"] {
+    for profile in ["tool", "agent"] {
         for loss_first in [true, false] {
             let fixture = Fixture::new();
             let loss = evidence_lost();
@@ -631,7 +631,7 @@ fn j4_r04_later_loss_keeps_first_cause() {
         ],
         &[
             "--profile",
-            "none",
+            "tool",
             "--evidence",
             "strict",
             "--limit",
@@ -660,7 +660,7 @@ fn j4_r04_later_loss_keeps_first_cause() {
         ],
         &[
             "--profile",
-            "none",
+            "tool",
             "--evidence",
             "strict",
             "--limit",
@@ -691,7 +691,7 @@ fn j4_r04_later_loss_keeps_first_cause() {
         ],
         &[
             "--profile",
-            "none",
+            "tool",
             "--evidence",
             "best-effort",
             "--limit",
@@ -712,8 +712,8 @@ fn j4_r04_later_loss_keeps_first_cause() {
 #[test]
 fn j4_r04_protection_labels_never_change() {
     for (profile, containment, protection) in [
-        ("none", "none", "unprotected"),
         ("tool", "enforced", "enforced"),
+        ("agent", "enforced", "enforced"),
     ] {
         for evidence in ["strict", "best-effort"] {
             let fixture = Fixture::new();
@@ -789,7 +789,7 @@ fn evidence_lost_count(receipt: &Value) -> usize {
 /// the outcome.
 #[test]
 fn j4_w2s_r1_a_loss_found_at_settlement_is_an_error() {
-    for profile in ["none", "tool"] {
+    for profile in ["tool", "agent"] {
         for evidence in ["strict", "best-effort"] {
             let label = format!("{profile}/{evidence}");
             let fixture = Fixture::new();
@@ -904,7 +904,7 @@ fn j4_w2s_r1_a_proxy_loss_found_at_settlement_is_an_error() {
 /// the jail exits with the target's own code.
 #[test]
 fn j4_w2s_r1_full_coverage_at_settlement_is_no_error() {
-    for profile in ["none", "tool"] {
+    for profile in ["tool", "agent"] {
         let fixture = Fixture::new();
         let run = fixture.run_covered(
             vec![RunEvent::ExecConfirmed, RunEvent::TargetExited { code: 0 }],
@@ -945,7 +945,7 @@ fn evidence_lost_after_end() -> RunEvent {
 #[test]
 fn j4_w2s_r2_a_loss_after_the_target_ended_is_recorded_not_the_cause() {
     for evidence in ["strict", "best-effort"] {
-        for profile in ["tool", "none"] {
+        for profile in ["tool", "agent"] {
             let label = format!("{profile}/{evidence}");
             let fixture = Fixture::new();
             let run = fixture.run(

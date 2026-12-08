@@ -20,8 +20,9 @@ limits, Copy-on-Write `--isolate` overlays (`diff`/`apply`/`discard`), pinned
 requests, chokepoint telemetry by default (`--trace` opt-in), and a receipt for
 each attempt. Everyday aliases include `ukai auth ls|set|rm` (`credential`),
 `ukai log` (`tail`), `ukai state ls` (`state list`), and macOS
-`ukai vm status|stop|reset`. `--profile none` is deprecated and scheduled for
-removal in `0.2.0`. Ready-to-publish Homebrew (`crates/ukai-jail/dist/homebrew/ukai.rb`)
+`ukai vm status|stop|reset`. The uncontained `--profile none` mode was removed
+in `0.2.0` (run commands directly when no sandbox is needed). Ready-to-publish
+Homebrew (`crates/ukai-jail/dist/homebrew/ukai.rb`)
 and Debian `.deb` (`crates/ukai-jail/dist/deb/build_deb.sh`) templates live in
 the repository alongside the signed installer.
 

@@ -25,10 +25,6 @@ fn preview_case(case: &str) {
 }
 
 #[test]
-fn k03_none_refuses_each_trusted_file_and_runs_without_them() {
-    preview_case("none");
-}
-#[test]
 fn k10_adoption_requires_a_tty_and_consent_rechecks_then_replaces_atomically() {
     preview_case("adopt");
 }

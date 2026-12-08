@@ -801,23 +801,25 @@ fn merge_fragments(file: &mut LaunchFile) -> Result<(), JailError> {
     Ok(())
 }
 
-/// `jail`: a contained built-in profile. §6.1: `--profile none` is the only
-/// way to select `none`.
+/// `jail`: a contained built-in profile.
 fn contained_jail(jail: &str) -> Result<ProfileName, JailError> {
-    match ProfileName::parse(jail) {
-        Some(ProfileName::None) => Err(JailError::new(
+    if ProfileName::is_removed_none(jail) {
+        return Err(JailError::new(
             ErrorCode::PolicyWidening,
             ErrorStage::Resolving,
             Remediation::Configuration,
-            "a launch profile may not select `none`; only `--profile none` does".to_owned(),
+            "the `none` profile was removed in 0.2.0; a launch profile must select `agent`, \
+             `tool`, or `build`"
+                .to_owned(),
         )
-        .with_key_path("launch.jail")),
-        Some(contained) => Ok(contained),
-        None => Err(invalid(
+        .with_key_path("launch.jail"));
+    }
+    ProfileName::parse(jail).ok_or_else(|| {
+        invalid(
             "launch.jail",
             format!("`{jail}` is not a contained built-in profile"),
-        )),
-    }
+        )
+    })
 }
 
 /// An environment name a launch profile may bind: well formed, and not one
@@ -1280,17 +1282,6 @@ fn check_launch_directory(stat: &anchored::Stat, path: &Path) -> Result<(), Jail
 /// # Errors
 /// [`ErrorCode::InvalidConfig`] naming the rejected key.
 pub fn check_jail_permits(base: ProfileName, launch: &LaunchProfile) -> Result<(), JailError> {
-    if base == ProfileName::None {
-        return Err(JailError::new(
-            ErrorCode::PolicyWidening,
-            ErrorStage::Resolving,
-            Remediation::Configuration,
-            "a launch profile runs under a contained profile; `none` does not stage vendor state \
-             or credentials"
-                .to_owned(),
-        )
-        .with_key_path("--launch"));
-    }
     if base != ProfileName::Agent && !launch.credentials.is_empty() {
         return Err(invalid(
             "launch.credentials",
@@ -2024,7 +2015,6 @@ allow = ["api.example.com:443"]
             assert!(check_jail_permits(base, &plain).is_ok());
         }
         assert!(check_jail_permits(ProfileName::Agent, &with_credentials).is_ok());
-        assert!(check_jail_permits(ProfileName::None, &plain).is_err());
     }
 
     /// L21: the bundled profiles grant TLS only. A host written with `:443`

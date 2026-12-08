@@ -490,18 +490,18 @@ fn config_toml_may_not_select_the_none_profile() {
         "the refusal names the exact key path"
     );
 
-    // The explicit act still selects it.
+    // The explicit flag also refuses in 0.2.0.
     let output = harness.run(&["explain", "--json", "--profile", "none"]);
     assert_eq!(
         output.status.code(),
-        Some(0),
+        Some(2),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
-    assert_eq!(
-        report["policy"]["snapshot"]["profile"],
-        serde_json::json!("none")
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("removed in 0.2.0"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 
     // A contained profile from the defaults file still applies.
@@ -1188,7 +1188,7 @@ fn policy_file_lifetime_boundary_has_the_cli_canonical_bytes() {
 fn a_missing_vm_installation_is_a_host_prerequisite_refusal() {
     let harness = Harness::new();
     let absent = harness.temp.path().join("missing-vm");
-    for profile in ["tool", "none"] {
+    for profile in ["tool", "agent"] {
         let output = harness.run_with_env(
             &["run", "--vm", "--profile", profile, "--", "/usr/bin/true"],
             &[("UKAI_VM_HOME", absent.to_str().unwrap())],

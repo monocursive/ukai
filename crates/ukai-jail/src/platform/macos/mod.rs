@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn native_macos_reports_every_requirement_unsupported_and_unmeasured() {
-        for profile in [ProfileName::Tool, ProfileName::Agent, ProfileName::None] {
+        for profile in [ProfileName::Tool, ProfileName::Agent, ProfileName::Build] {
             let plan = plan_for(profile);
             let capabilities = MacosPlatform.probe(&plan);
             assert_eq!(capabilities.len(), plan.requirements.len());
@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn prepare_refuses_rather_than_returning_a_successful_no_op() {
-        let plan = plan_for(ProfileName::None);
+        let plan = plan_for(ProfileName::Tool);
         let prepared = MacosPlatform.prepare(
             PreparedPlan {
                 attempt_id: "att_00000000-0000-4000-8000-000000000001".to_owned(),

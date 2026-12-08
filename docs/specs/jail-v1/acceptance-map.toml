@@ -541,7 +541,6 @@ tag = "live-cli"
 tests = [
   "ukai-jail/tests/review_linux.rs::r2_exec_failures_are_distinguishable_and_exit_125_is_an_exit",
   "ukai-jail/tests/j5_process_linux.rs::x04_missing_program_missing_interpreter_permission_and_exit_125_are_distinct_in_tool",
-  "ukai-jail/tests/j5_process_linux.rs::x04_missing_program_missing_interpreter_permission_and_exit_125_are_distinct_in_none",
 ]
 
 [[clause]]
@@ -551,7 +550,6 @@ clause = "Missing executable, missing interpreter and permission error have outc
 tag = "live-cli"
 tests = [
   "ukai-jail/tests/j5_process_linux.rs::x04_missing_program_missing_interpreter_permission_and_exit_125_are_distinct_in_tool",
-  "ukai-jail/tests/j5_process_linux.rs::x04_missing_program_missing_interpreter_permission_and_exit_125_are_distinct_in_none",
 ]
 note = "Machine-distinct: (outcome.cause, outcome.error.code) = (ENOENT, exec_failed), (ENOENT, exec_interpreter_missing), (EACCES, exec_failed). New code exec_interpreter_missing; proposed text in j5/B1/spec-proposal.md."
 
@@ -624,7 +622,6 @@ tests = [
   "ukai-jail/tests/review_linux.rs::r3_fd_and_environment_hygiene",
   "ukai-jail/tests/conformance_j3_agent.rs::x06_no_notification_sockdiag_proxy_or_bridge_descriptor_reaches_the_target",
   "ukai-jail/tests/conformance_j3_agent.rs::review_x06_holds_with_observation_off",
-  "ukai-jail/tests/conformance_j3_none.rs::x06_none_reserved_names_and_private_channels_do_not_reach_the_child",
 ]
 
 [[clause]]
@@ -634,7 +631,6 @@ clause = "CapEff is empty under tool; CapPrm and CapAmb are empty under none"
 tag = "live-cli"
 tests = [
   "ukai-jail/tests/conformance_j1.rs::x06_no_private_authority",
-  "ukai-jail/tests/conformance_j3_none.rs::x06_none_reserved_names_and_private_channels_do_not_reach_the_child",
 ]
 
 [[clause]]
@@ -1093,10 +1089,8 @@ note = "An io_uring ring created by the parent and parked at a HIGH descriptor (
 id = "S04.5"
 gate = "S04"
 clause = "none retains its explicit io_uring exclusion: io_uring is not filtered under none"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/j5_boundary_linux.rs::s04_none_installs_no_io_uring_filter",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "Named in j4-authority.md Known gaps; no live none run exercises it. Owned by J5-B2."
 
 # ------------------------------------------------------------------ N01
@@ -1402,7 +1396,6 @@ tag = "live-cli"
 tests = [
   "ukai-jail/tests/j4_closed_set_linux.rs::j4_o01_every_variant_is_one_event_per_result_tool",
   "ukai-jail/tests/j4_closed_set_linux.rs::j4_o01_every_variant_is_one_event_per_result_build",
-  "ukai-jail/tests/j4_closed_set_linux.rs::j4_o01_every_variant_is_one_event_per_result_none",
   "ukai-jail/tests/j4_closed_set_linux.rs::j4_o01_every_variant_is_one_event_per_result_agent",
   "ukai-jail/tests/j4_closed_set_linux.rs::j4_closed_set_the_published_table_is_the_one_this_build_traces",
   "ukai-jail/tests/observer_linux.rs::o01_every_closed_set_result_matches_the_fixture",
@@ -1416,7 +1409,6 @@ tag = "live-cli"
 tests = [
   "ukai-jail/tests/j4_closed_set_linux.rs::j4_o01_every_variant_is_one_event_per_result_tool",
   "ukai-jail/tests/j4_closed_set_linux.rs::j4_o01_every_variant_is_one_event_per_result_build",
-  "ukai-jail/tests/j4_closed_set_linux.rs::j4_o01_every_variant_is_one_event_per_result_none",
   "ukai-jail/tests/j4_closed_set_linux.rs::j4_o01_every_variant_is_one_event_per_result_agent",
   "ukai-jail/tests/portable_records.rs::r01_every_validation_case_gets_the_verdict_the_corpus_expects",
   "ukai-jail/tests/records_linux.rs::contract::j5_tool_records_pass_the_frozen_contract",
@@ -1475,7 +1467,6 @@ clause = "A non-leader exec through ukai-jail run invents no result"
 tag = "simulated"
 tests = [
   "ukai-jail/tests/j4_tracer_precision_linux.rs::j4_w3_a_non_leader_exec_invents_no_result_through_the_product_tool",
-  "ukai-jail/tests/j4_tracer_precision_linux.rs::j4_w3_a_non_leader_exec_invents_no_result_through_the_product_none",
 ]
 note = "Both run with UKAI_JAIL_TEST_TRACER_INFLIGHT=1 (a seam)."
 
@@ -1503,10 +1494,8 @@ tests = [
 id = "O02.7"
 gate = "O02"
 clause = "A nested pid namespace keeps host attribution"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/j4_closed_set_linux.rs::j4_o02_a_nested_pid_namespace_under_none_keeps_host_attribution",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "Under none only: contained profiles cannot create a nested namespace on a stock host (j4-authority.md, Known gaps)."
 
 [[clause]]
@@ -1666,7 +1655,6 @@ clause = "Unavailable attachment refuses even in best-effort"
 tag = "live-cli"
 tests = [
   "ukai-jail/tests/j4_loss_linux.rs::j4_o05_attach_failure_refuses_in_best_effort_tool",
-  "ukai-jail/tests/j4_loss_linux.rs::j4_o05_attach_failure_refuses_in_best_effort_none",
 ]
 
 [[clause]]
@@ -1686,7 +1674,6 @@ clause = "A denied connect counts only in fs.deny"
 tag = "live-cli"
 tests = [
   "ukai-jail/tests/j4_loss_linux.rs::j4_o05_denied_connect_counts_only_in_fs_deny_tool",
-  "ukai-jail/tests/j4_loss_linux.rs::j4_o05_denied_connect_counts_only_in_fs_deny_none",
   "ukai-jail/tests/j4_loss_linux.rs::j4_o05_denied_connect_counts_only_in_fs_deny_agent",
   "ukai-jail/tests/review_linux.rs::r6_a_denied_connect_counts_under_fs_deny_only",
 ]
@@ -1782,10 +1769,8 @@ note = "The j5_lifetime_linux wall test's `single` legs: gated, one sleep under 
 id = "L01.9"
 gate = "L01"
 clause = "Wall expiry under none ends a tree with a SIGTERM-ignoring descendant at verified death"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/conformance_j3_none.rs::none_wall_expiry_ends_the_tree_through_the_leaf",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 
 [[clause]]
 id = "L01.10"
@@ -1801,20 +1786,15 @@ note = "tool, gated, wall=2s; the test takes its own instant just before the rel
 id = "L01.2"
 gate = "L01"
 clause = "Operator TERM to a none supervisor whose tree already lost integrity ends at the explicit unknown"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/conformance_j3_none.rs::r06_a_target_that_leaves_the_leaf_while_live_is_never_settled",
-  "ukai-jail/tests/conformance_j3_none.rs::r06_a_replaced_leaf_loses_integrity_and_is_never_touched",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 
 [[clause]]
 id = "L01.11"
 gate = "L01"
 clause = "Operator TERM to a none supervisor with an intact leaf ends at verified tree death"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/j5_lifetime_linux.rs::l01_operator_int_term_and_hup_each_end_a_none_tree_at_verified_death",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "The TERM legs of the none operator-signal test (observation on and off): intact leaf, verified death with a SIGTERM-ignoring descendant dead before `settled`. Red under M1 and M3."
 
 [[clause]]
@@ -1831,10 +1811,8 @@ note = "tool, agent and build; INT, TERM and HUP each sent to the spawned superv
 id = "L01.4"
 gate = "L01"
 clause = "Operator INT and HUP to a none supervisor end at verified death or explicit unknown"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/j5_lifetime_linux.rs::l01_operator_int_term_and_hup_each_end_a_none_tree_at_verified_death",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "none with an intact leaf, observation on and off: INT and HUP (and TERM) to the real supervisor end at verified death (registered_boundary), the target within 10 s and its SIGTERM-ignoring descendant before `settled` is announced. Only the verified-death branch is produced here; the explicit-unknown branch is L01.2's. Red under M1 (no stop) and M3 (no cgroup.kill of the leaf)."
 
 [[clause]]
@@ -1969,10 +1947,8 @@ note = "agent and build, one test per lifetime link §9.3 names: its SIGKILL end
 id = "L02.5"
 gate = "L02"
 clause = "none's supervisor death leaves its specified unknown case"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/conformance_j3_none.rs::l02_none_supervisor_death_leaves_the_specified_unknown",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 
 [[clause]]
 id = "L02.6"
@@ -2071,10 +2047,8 @@ tests = [
 id = "L03.4"
 gate = "L03"
 clause = "none without a usable cgroup refuses"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/conformance_j3_none.rs::l03_none_without_a_usable_cgroup_refuses",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "In the conformance scope the real jail runs inside a bubblewrap cgroup namespace rooted at the test's scope, so the delegated subtree is outside it; from a plain session the test holds the scope step to its no-lingering branch through UKAI_JAIL_TEST_SUPERVISOR_SCOPE. Requirement name updated for decision 1 (execution_cgroup -> execution_boundary); the refusal itself is unchanged"
 
 [[clause]]
@@ -2109,7 +2083,6 @@ clause = "Memory events prove OOM; exit 137 alone does not claim OOM"
 tag = "live-cli"
 tests = [
   "ukai-jail/tests/conformance_j2.rs::l04_memory_events_prove_oom_but_exit_137_does_not",
-  "ukai-jail/tests/conformance_j3_none.rs::a13_an_oom_kill_in_the_leaf_ends_the_tree",
 ]
 
 [[clause]]
@@ -2221,7 +2194,6 @@ clause = "The integrity (pending, lost) and unknown-exec settlement tuples are w
 tag = "live-cli"
 tests = [
   "ukai-jail/tests/records_linux.rs::contract::j5_r01_a_refusal_before_the_boundary_carries_integrity_pending",
-  "ukai-jail/tests/records_linux.rs::contract::j5_r01_a_detected_escape_carries_integrity_lost",
   "ukai-jail/tests/records_linux.rs::contract::j5_r01_a_signaled_untraced_target_settles_with_unknown_outcome",
 ]
 note = "Real runs of the release binary, every receipt, trace and control transcript held to the frozen contract (common::assert_run_records) and the §13.2 tuple asserted field by field: a tool refusal before boundary creation (stdin a directory, §8.3) carries boundary/integrity pending with no native identity, scope, tree result or time; a none target that moves itself out of its leaf carries integrity lost with null tree result and time, never settled, both in the receipt written while it runs (P7) and in the final one; a tool run with observation off whose target is the jail's own bound binary (so the only no-observer exec evidence, a changed image, cannot confirm it) settles verified with exec_observed false and the coded exec_unconfirmed unknown. The R06 tests in conformance_j3_none.rs also validate lost receipts the same way. Mutation table in J5-C's notes-wave3b.md."
@@ -2266,7 +2238,6 @@ tests = [
   "ukai-jail/tests/records_linux.rs::contract::j5_tool_records_pass_the_frozen_contract",
   "ukai-jail/tests/records_linux.rs::contract::j5_build_records_pass_the_frozen_contract",
   "ukai-jail/tests/records_linux.rs::contract::j5_agent_records_pass_the_frozen_contract",
-  "ukai-jail/tests/records_linux.rs::contract::j5_none_records_pass_the_frozen_contract",
   "ukai-jail/tests/records_linux.rs::contract::j5_a_refused_release_writes_records_that_pass_the_frozen_contract",
   "ukai-jail/tests/records_linux.rs::contract::j5_observation_off_records_pass_the_frozen_contract",
 ]
@@ -2276,11 +2247,8 @@ note = "jail.json holds the latest receipt only (§7) and the trace's jail.recei
 id = "R01.8"
 gate = "R01"
 clause = "The live loss and observer tests hold every receipt, trace and control transcript they read to the whole contract (they ran the schema only, or nothing)"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/observer_j4_linux.rs::j4_d1_none_a_child_listener_degrades_the_receipt_and_strict_stops",
-  "ukai-jail/tests/observer_j4_linux.rs::j4_d2_none_receipt_matches_the_host_abi_control",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "D1 requires a real listener and a strict evidence-loss stop on every host. D2 requires a degraded foreign_abi receipt when the foreign ABI executes. Only AArch64 passing the all-CPU S01.2 kernel-refusal control may instead use a strict observed native caller. Its identified child must receive ENOEXEC before ARM32 entry, with exactly one failed proc.exec result for that child, active audit coverage and no gaps. Both paths validate receipts, trace and control together. Missing controls or another errno fail qualification. See also the receipt checks in j4_loss_linux.rs (O03, O05, R04)."
 
 [[clause]]
@@ -2340,7 +2308,6 @@ gate = "R02"
 clause = "A crash at the integrity-receipt, gc-resume and gc-proxy-dir sites, and at gc's later records, leaves valid records"
 tag = "live-cli"
 tests = [
-  "ukai-jail/tests/records_linux.rs::recovery::j5_r02_a_crash_at_each_point_of_the_integrity_receipt_leaves_valid_records",
   "ukai-jail/tests/records_linux.rs::recovery::j5_r02_a_crash_at_each_point_of_both_gc_resume_writes_leaves_valid_records",
   "ukai-jail/tests/records_linux.rs::recovery::j5_r02_a_crash_at_each_point_of_the_gc_proxy_dir_record_leaves_valid_records",
   "ukai-jail/tests/records_linux.rs::recovery::j5_r02_a_crash_at_each_point_of_each_later_gc_record_leaves_valid_records",
@@ -2481,7 +2448,6 @@ tag = "live-cli"
 tests = [
   "ukai-jail/tests/portable_loss.rs::j4_r04_strict_stops",
   "ukai-jail/tests/j4_loss_linux.rs::j4_r04_ptrace_loss_strict_tool",
-  "ukai-jail/tests/j4_loss_linux.rs::j4_r04_ptrace_loss_strict_none",
 ]
 
 [[clause]]
@@ -2492,7 +2458,6 @@ tag = "live-cli"
 tests = [
   "ukai-jail/tests/portable_loss.rs::j4_r04_best_effort_runs_to_the_end_degraded_exits_with_the_child",
   "ukai-jail/tests/j4_loss_linux.rs::j4_r04_ptrace_loss_best_effort_tool",
-  "ukai-jail/tests/j4_loss_linux.rs::j4_r04_ptrace_loss_best_effort_none",
 ]
 
 [[clause]]
@@ -2502,7 +2467,6 @@ clause = "An in-flight call at teardown is loss, with honest counts"
 tag = "live-cli"
 tests = [
   "ukai-jail/tests/j4_loss_linux.rs::j4_r04_a_call_in_flight_at_teardown_is_loss_tool",
-  "ukai-jail/tests/j4_loss_linux.rs::j4_r04_a_call_in_flight_at_teardown_is_loss_none",
 ]
 
 [[clause]]
@@ -2535,28 +2499,22 @@ row = "None with clean evidence remains unprotected; same-UID tampering is demon
 id = "R05.1"
 gate = "R05"
 clause = "none with clean evidence remains unprotected"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/conformance_j3_none.rs::r05_clean_none_evidence_stays_unprotected",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 
 [[clause]]
 id = "R05.2"
 gate = "R05"
 clause = "Same-uid tampering with the policy snapshot is outside local evidence assurance"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/conformance_j3_none.rs::r05_same_uid_tampering_is_outside_local_evidence_assurance",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 
 [[clause]]
 id = "R05.3"
 gate = "R05"
 clause = "Forging the receipt, trace or jail state is outside local evidence assurance while the run still ends as it would"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/j5_boundary_linux.rs::r05_forging_records_mid_run_is_outside_local_evidence_assurance",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "A same-uid child overwrites the attempt's receipt (jail.json), the LOCAL trace sink (trace.ndjson) and jail state (jail-state.json) WHILE a none run is live — each already exists at that moment — then exits 0; the run's own outcome is exactly what it would be without the forgery (settles, exits 0, tree verified) and its records still make no protection claim (unprotected), with no error/note reporting the tampering — none offers no local evidence assurance against a same-uid peer (§9.3). Wave 5 (review F3): the run uses NO external --trace-fd, so the trace goes to the local trace.ndjson sink the run actually keeps (opened at prepare time), and the test asserts each forged file existed first, so the trace forge is not a decoy. Strengthens conformance_j3_none::r05_same_uid_tampering (which forges only the static policy.json). Mutation-provable anchor: the none unprotected labeling (records.rs Containment::None => ChildProtection::Unprotected); upgrading none to Enforced reddens the unprotected assertion (verified RED on host)."
 
 # ------------------------------------------------------------------ R06
@@ -2569,41 +2527,30 @@ row = "None target migrates out while live: empty leaf never fabricates exit/set
 id = "R06.1"
 gate = "R06"
 clause = "A none target that migrates out while live is never settled and no exit is fabricated"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/conformance_j3_none.rs::r06_a_target_that_leaves_the_leaf_while_live_is_never_settled",
-  "ukai-jail/tests/conformance_j3_none.rs::r06_a_target_that_leaves_and_exits_at_once_is_caught_by_its_zombie",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 
 [[clause]]
 id = "R06.2"
 gate = "R06"
 clause = "A descendant that leaves after the target exits loses integrity and its leaf is retained"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/conformance_j3_none.rs::r06_a_descendant_that_leaves_after_the_target_exits_loses_integrity",
-  "ukai-jail/tests/j5_boundary_linux.rs::r06_a_detected_escaped_descendant_loses_integrity_and_retains_state",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "R06's SECOND sentence: a detected escaped descendant (subreaper + membership check) loses integrity and retains state, none/observe off. Enforcement: the escaped-membership arms in uncontained.rs; deleting them falsely certifies the survivor dead."
 
 [[clause]]
 id = "R06.4"
 gate = "R06"
 clause = "An escape caught by its zombie, and a replaced leaf, lose integrity"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/conformance_j3_none.rs::r06_a_descendant_that_leaves_and_exits_at_once_is_caught_by_its_zombie",
-  "ukai-jail/tests/conformance_j3_none.rs::r06_a_replaced_leaf_loses_integrity_and_is_never_touched",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 
 [[clause]]
 id = "R06.5"
 gate = "R06"
 clause = "Every detected escape retains its state (leaf and vendor state)"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/j5_boundary_linux.rs::r06_a_detected_escaped_descendant_loses_integrity_and_retains_state",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "In the detected-escape case the registered leaf is retained and is the pinned inode (not a look-alike), and the attempt's records are retained (state_cleanup != complete). none stages no vendor state (it refuses --launch), so there is no vendor state on the detected-escape path; vendor-state retention on an integrity loss is a contained-profile concern, proved by portable_launch::rm11_a_teardown_that_lost_integrity_retains_vendor_state_and_says_why. Mutation-provable via uncontained.rs self.leaf.retain() (removed -> the leaf is cleaned, RED on host)."
 
 [[clause]]
@@ -2611,11 +2558,6 @@ id = "R06.3"
 gate = "R06"
 clause = "An unobserved migrated descendant is not certified dead by registered-boundary verification"
 tag = "recorded-limit"
-tests = [
-  "ukai-jail/tests/conformance_j3_none.rs::r05_clean_none_evidence_stays_unprotected",
-  "ukai-jail/tests/conformance_j3_none.rs::none_gate_closed_refuses_after_a_verified_teardown",
-  "ukai-jail/src/lib.rs::platform::linux::verdict::tests::a_clean_none_tree_is_empty_only_in_the_registered_scope",
-]
 limit = "docs/specs/jail-v1/j5-authority.md § Known gaps: A test cannot migrate a descendant out of the registered cgroup without the supervisor being able to see it: an unseen migration is a race jail-v1 §9.3 declines to promise to detect."
 note = "R06's THIRD sentence, 'an unobserved migrated descendant is not certified dead by registered-boundary verification', is not producible as a deterministic live fixture on the stock host: with observation off the subreaper + zombie-cgroup checks detect every escape, and the genuinely-unseen case is a race §9.3 explicitly declines to promise. It is proved by the honest scope label on the verified path: tree_empty=true is recorded with verification_scope=registered_boundary, which by §9.3 does not certify processes outside the identity-checked cgroup dead. The listed tests assert that label (and the unit test the verdict)."
 
@@ -2623,13 +2565,8 @@ note = "R06's THIRD sentence, 'an unobserved migrated descendant is not certifie
 id = "R06.6"
 gate = "R06"
 clause = "Under none, a process the supervisor was started beside is not an attempt descendant: it is never a membership escape and is never reaped or signalled, with observation on or off"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/j5_tracer_foreign_child_linux.rs::j5t_none_leaves_an_inherited_child_alone_observed",
-  "ukai-jail/tests/j5_tracer_foreign_child_linux.rs::j5t_none_leaves_an_inherited_child_alone_unobserved",
-  "ukai-jail/tests/j5_tracer_foreign_child_linux.rs::j5t_none_traced_to_an_inherited_reader_delivers_the_whole_stream",
-  "ukai-jail/tests/j5_tracer_foreign_child_linux.rs::j5t_none_unobserved_an_inherited_child_ending_mid_run_is_not_an_escape",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "Each run exits 0 and settles with integrity not lost and tree_empty true; a child that lives through the run is alive afterwards, a --trace-fd reader sees EOF and the whole stream, and one that ends mid-run under observe off is not reaped as an escape. Red on 91a347ad: refused 125 (\"the registered boundary or the blocked launcher was lost before release\" or the observer probe) and the child killed. Not covered, and not claimed: a process born into such a child's subtree after the launcher starts and orphaned to the subreaper supervisor is indistinguishable from an escaped attempt process (uncontained.rs module doc; spec proposal J5-T.3)."
 
 # ------------------------------------------------------------------ C01
@@ -2890,7 +2827,7 @@ clause = "none also refuses and stays unprotected"
 tag = "live-cli"
 lane = "macos"
 tests = [
-  "ukai-jail/tests/macos_refusal.rs::m01_none_also_refuses_and_stays_unprotected",
+  "ukai-jail/tests/macos_refusal.rs::m01_none_is_refused_as_removed_before_claim",
 ]
 
 [[clause]]
@@ -2946,7 +2883,6 @@ clause = "Derived requirement names (receipt policy.requirements) name no Linux 
 tag = "portable"
 tests = [
   "ukai-jail/tests/portable_vocabulary.rs::derived_requirement_names_name_no_linux_mechanism",
-  "ukai-jail/src/lib.rs::capability::tests::none_requires_a_cgroup_but_no_containment",
   "ukai-jail/tests/review_core_regressions.rs::an_execution_cgroup_is_required_by_a_tree_limit_not_by_observation",
 ]
 
@@ -3217,45 +3153,32 @@ row = "C2: `--profile none` with a `config.toml` or any launch profile present r
 id = "K03.1"
 gate = "K03"
 clause = "A `none` run settles the `uncontained.epoch` marker in both state directories, and a trusted file whose ctime predates that settle refuses `unsafe_config_path` until it is re-saved"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/epoch_guard_linux.rs::a_none_run_settles_the_epoch_and_a_trusted_file_it_predates_refuses",
-  "ukai-jail/src/lib.rs::supervisor::tests::a_trusted_file_that_predates_the_uncontained_epoch_refuses",
-  "ukai-jail/src/lib.rs::supervisor::tests::a_trusted_file_with_the_settled_marker_s_ctime_refuses",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "The live run proves the settle and the refusal end to end through the command line; the units pin the predates comparison and the equal-ctime (<=) boundary the kernel's own stamping cannot produce live."
 
 [[clause]]
 id = "K03.2"
 gate = "K03"
 clause = "While a `none` run's live marker exists (in the data or the configuration directory) every existing trusted file refuses"
-tag = "simulated"
-tests = [
-  "ukai-jail/src/lib.rs::supervisor::tests::a_live_uncontained_run_in_either_marker_directory_refuses_every_trusted_file",
-  "ukai-jail/src/lib.rs::state::uncontained::tests::an_uncontained_run_is_live_until_its_guard_settles_both_marker_directories",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "The real trigger, a concurrent contained run resolving while a `none` run is live, is not produced; the guard is driven directly for a marker in either directory, and a re-save after the marker is still refused while the run is live."
 
 [[clause]]
 id = "K03.3"
 gate = "K03"
 clause = "A `none` run that cannot write its live markers does not release the workload, and a directory planted at the settled marker's path fails closed and is cleared by the settle"
-tag = "simulated"
-tests = [
-  "ukai-jail/src/lib.rs::state::uncontained::tests::an_uncontained_run_that_cannot_write_its_live_marker_does_not_arm",
-  "ukai-jail/src/lib.rs::state::uncontained::tests::a_blocked_settled_marker_fails_closed_and_the_guard_clears_the_obstacle",
-  "ukai-jail/src/lib.rs::state::uncontained::tests::a_settle_that_cannot_be_written_leaves_the_run_live",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "Library-level, the guard driven directly: arming refuses the run, an unsettleable run stays live (fail-closed), and the settle clears what the child planted."
 
 [[clause]]
 id = "K03.4"
 gate = "K03"
 clause = "A `--profile none` run with a `config.toml` or any launch profile present refuses `unsafe_config_path` naming the files, and runs without them"
-tag = "live-cli"
-tests = [
-  "ukai-jail/tests/release_preview_linux.rs::k03_none_refuses_each_trusted_file_and_runs_without_them",
-]
+tag = "recorded-limit"
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
 note = "Real CLI refusals name both config.toml and a launch profile; removing them permits an observed none run, with unprotected receipt."
 
 # ------------------------------------------------------------------ K04
@@ -3289,7 +3212,6 @@ gate = "K05"
 clause = "A foreign-arch `clone3` that succeeds classifies `untraced_descendant`, and the closed-set routing of the compat spellings is the audit's, never a foreign-ABI loss"
 tag = "live-cli"
 tests = [
-  "ukai-jail/tests/j4_closed_set_linux.rs::j4_clone_untraced_is_a_gap_in_none",
   "ukai-jail/src/lib.rs::platform::linux::tracer::session::entry::tests::audit4_compat_abi_listener_and_untraced_clone_route_to_their_gaps",
 ]
 
@@ -4229,11 +4151,10 @@ note = "Untested (returned from live-cli on 2026-11-03, fix wave 1103). Measured
 [[clause]]
 id = "K112.2"
 gate = "K112"
-clause = "Setting kernel-bound in the snapshot changes its digest and derives owner_loss_termination; the Linux none capability mapping rejects that requirement"
+clause = "Setting kernel-bound in the snapshot changes its digest and derives owner_loss_termination (the uncontained none profile was removed in 0.2.0)"
 tag = "portable"
 tests = [
   "ukai-jail/tests/vm_tier.rs::the_kernel_bound_key_changes_exactly_the_digest_and_the_requirements",
-  "ukai-jail/tests/vm_tier.rs::the_kernel_bound_key_is_a_narrowing_none_refuses",
 ]
 note = "No live VM execution is exercised by these policy tests."
 
@@ -4320,10 +4241,6 @@ reason = "private mount namespace helper invoked by guarded_aliases_are_detected
 [[ignored]]
 test = "ukai-jail/src/lib.rs::platform::linux::storage::tests::xfs_hard_quota_admission_and_sampling_survive_chmod"
 reason = "requires a disposable XFS mount with enforced user hard quotas and UKAI_TEST_XFS_DIR; independently passed as ukai-ci on a temporary loopback XFS volume on 2026-10-10, recorded in docs/benchmarks/jail/results/release-preview-2026-10-10/xfs; the non-sudo conformance lane does not provision mounts"
-
-[[ignored]]
-test = "ukai-jail/tests/j5_lifetime_linux.rs::l01_fork_burst_none_helper"
-reason = "a helper process of l01_a_fork_burst_is_fully_reaped, run once per --observe value"
 
 # ---------------------------------------- the pinned ignored set, macos lane
 

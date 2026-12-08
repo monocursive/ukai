@@ -270,14 +270,6 @@ fn x04_missing_program_missing_interpreter_permission_and_exit_125_are_distinct_
     assert_x04("tool");
 }
 
-#[test]
-fn x04_missing_program_missing_interpreter_permission_and_exit_125_are_distinct_in_none() {
-    if !common::live() {
-        return;
-    }
-    assert_x04("none");
-}
-
 // ===========================================================================
 // X02: malformed and absent releases refuse with the target marker absent
 // ===========================================================================
@@ -1846,7 +1838,7 @@ fn x05_under_none_eof_reaches_the_caller_when_the_target_closes_its_stdout() {
         &[
             OsStr::new("run"),
             OsStr::new("--profile"),
-            OsStr::new("none"),
+            OsStr::new("tool"),
             OsStr::new("--workspace"),
             workspace.as_os_str(),
             OsStr::new("--"),

@@ -228,31 +228,6 @@ fn j4_scope_the_supervisor_enters_its_own_scope_and_its_attempt_gets_a_leaf() {
     );
 }
 
-/// `none`'s boundary records the step as well (the uncontained receipt).
-#[test]
-fn j4_scope_the_uncontained_boundary_records_the_step() {
-    if !common::delegated_leaf() {
-        return;
-    }
-    let run = jail("none", Some("assume-outside"), &["/usr/bin/true"])
-        .run()
-        .expect("the jail runs");
-    assert_eq!(run.code(), Some(0), "{}", run.stderr_text());
-    let receipt = common::settled(&run);
-    assert!(
-        details(&receipt)["execution_cgroup"]["path"].is_string(),
-        "{receipt:#}"
-    );
-    let record = scope_record(&run);
-    assert_eq!(record["state"], "entered", "{record:#}");
-    let unit = record["unit"].as_str().expect("a unit");
-    assert_eq!(
-        record["cgroup"],
-        format!("{}/app.slice/{unit}", delegated()),
-        "{record:#}"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // No action, and failures that change nothing
 // ---------------------------------------------------------------------------

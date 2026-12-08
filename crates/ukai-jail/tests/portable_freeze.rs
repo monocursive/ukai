@@ -603,7 +603,7 @@ fn the_contained_environment_is_the_frozen_one() {
     );
 }
 
-/// Review F3: each built-in profile's resolved baseline, all four.
+/// Review F3: each built-in profile's resolved baseline, all three.
 #[test]
 fn the_built_in_baselines_are_the_frozen_ones() {
     let freeze = freeze();
@@ -614,7 +614,7 @@ fn the_built_in_baselines_are_the_frozen_ones() {
             .iter()
             .map(|entry| entry["profile"].as_str().expect("a profile"))
             .collect::<Vec<_>>(),
-        ["agent", "tool", "build", "none"]
+        ["agent", "tool", "build"]
     );
     for (entry, baseline) in frozen.iter().zip(&baselines) {
         let profile = baseline.profile.as_str();

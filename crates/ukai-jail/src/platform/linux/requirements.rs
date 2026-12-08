@@ -190,19 +190,12 @@ pub(super) fn capability_from(
 // The derivation apart from the probing, so the requirement→probe mapping is
 // testable with stated results (review F12).
 /// The plan's capabilities from the probe results: one row per requirement
-/// (through [`capability_for`] and `none`'s own mapping), then the probe
-/// rows.
+/// (through [`capability_for`]), then the probe rows.
 pub(super) fn derive(
     plan: &PlanRequest,
     results: &[ProbeResult],
     measured_at: &str,
 ) -> Vec<Capability> {
-    // `none` terminates its tree through the delegated leaf (§9.3)
-    // Shadows the fn for this call only; the closure falls back to it.
-    let capability_for = |requirement: Requirement, results: &[ProbeResult], measured_at: &str| {
-        super::uncontained::capability_for(plan.snapshot.profile, requirement, results, measured_at)
-            .unwrap_or_else(|| capability_for(requirement, results, measured_at))
-    };
     let mut out: Vec<Capability> = plan
         .requirements
         .iter()
@@ -282,12 +275,6 @@ mod tests {
                     Requirement::NetworkProxy,
                 ][..],
             ),
-            (
-                ProfileName::None,
-                false,
-                &[Requirement::ClosedSetObservation][..],
-            ),
-            (ProfileName::None, true, &[][..]),
         ] {
             let plan = plan_request(profile, observe_off);
             let capabilities = super::derive(&plan, &results, "2026-09-24T00:00:00Z");

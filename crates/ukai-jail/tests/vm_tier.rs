@@ -122,48 +122,6 @@ fn the_wire_spelling_of_the_key_is_the_flags_value() {
     );
 }
 
-/// K112's Linux leg: `none`'s boundary is the supervisor's own cgroup
-/// (`supervisor_cgroup`), so the key is a narrowing it refuses, with the
-/// reason every other unapplied restriction carries. The mapping is the
-/// Linux lane's, so the test runs there.
-#[test]
-#[cfg(target_os = "linux")]
-fn the_kernel_bound_key_is_a_narrowing_none_refuses() {
-    use ukai_jail::capability::Requirement;
-    let mut resolved = resolved(ukai_jail::policy::ProfileName::None);
-    resolved.snapshot.lifetime_boundary = Some(ukai_jail::policy::LifetimeBoundary::KernelBound);
-    resolved.requirements = ukai_jail::capability::requirements(&resolved.snapshot);
-    assert!(
-        resolved
-            .requirements
-            .contains(&Requirement::OwnerLossTermination)
-    );
-    let results: Vec<ukai_jail::platform::linux::probe::ProbeResult> =
-        ukai_jail::platform::linux::probe::PROBE_NAMES
-            .iter()
-            .map(|&name| ukai_jail::platform::linux::probe::ProbeResult {
-                name,
-                status: ukai_jail::platform::linux::probe::ProbeStatus::Available,
-                mechanism: "test",
-                reason_code: "ok",
-                evidence: String::new(),
-            })
-            .collect();
-    let measured_at = ukai_jail::records::rfc3339_utc(std::time::SystemTime::now());
-    let capability = ukai_jail::platform::linux::uncontained::capability_for(
-        ukai_jail::policy::ProfileName::None,
-        Requirement::OwnerLossTermination,
-        &results,
-        &measured_at,
-    )
-    .expect("the mapping answers the requirement");
-    assert!(!capability.satisfies(), "{capability:?}");
-    assert_eq!(
-        capability.reason_code.as_deref(),
-        Some(ukai_jail::capability::REASON_NOT_APPLIED_BY_NONE)
-    );
-}
-
 // ---------------------------------------------------------------------------
 // The CLI grammar: the binary, on a private state root
 // ---------------------------------------------------------------------------
@@ -711,10 +669,6 @@ impl Harness {
 #[cfg(target_os = "macos")]
 fn a_vm_run_the_guest_cannot_honour_refuses_at_probing_with_its_reason() {
     for (args, expected) in [
-        (
-            vec!["--profile", "none", "--lifetime", "kernel-bound"],
-            "--vm refuses --profile none",
-        ),
         (
             vec![
                 "--profile",

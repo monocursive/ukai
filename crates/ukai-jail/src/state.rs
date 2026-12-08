@@ -30,7 +30,6 @@ pub(crate) mod proxy_dir;
 pub(crate) mod record;
 mod registration;
 mod safety;
-mod uncontained;
 
 pub use crate::sys::{effective_gid, effective_uid, real_uid};
 pub use durable::{
@@ -76,9 +75,6 @@ pub(crate) use safety::{
     open_attempt_dir, read_capped, read_capped_checked, writable_by_others,
 };
 pub use safety::{check_ownership, check_state_dir};
-pub use uncontained::uncontained_settled_path;
-pub(crate) use uncontained::{UncontainedEpoch, uncontained_epoch};
-pub(crate) use uncontained::{UncontainedRun, ctime_of};
 
 fn unsafe_path(path: &Path, message: impl Into<String>) -> JailError {
     JailError::new(

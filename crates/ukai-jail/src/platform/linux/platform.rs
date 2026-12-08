@@ -23,11 +23,10 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::capability::{Capability, Requirement};
+use crate::capability::Capability;
 use crate::platform::{
     PlanRequest, Platform, PlatformIdentity, PreparedExecution, PreparedPlan, Sinks, kernel_release,
 };
-use crate::policy::ProfileName;
 use crate::records::{ErrorCode, ErrorStage, JailError, Os, Remediation, rfc3339_utc};
 
 use super::boundary::prepare_timeout;
@@ -277,12 +276,6 @@ impl Platform for LinuxPlatform {
         // A run measures what its plan asks about: every probe is a real
         // sandbox, fork or ptrace session, and the leaf and observer probes
         // are not free. `doctor` runs them all through `probe_all`.
-        // `none` terminates its tree through the delegated leaf (§9.3)
-        // Shadows the fn for this call only; the closure falls back to it.
-        let probes_for = |requirement: Requirement| {
-            super::uncontained::probes_for(plan.snapshot.profile, requirement)
-                .unwrap_or_else(|| probes_for(requirement))
-        };
         let wanted: std::collections::BTreeSet<&str> = plan
             .requirements
             .iter()
@@ -310,10 +303,6 @@ impl Platform for LinuxPlatform {
                  boundary was built",
             ));
         }
-        // The uncontained profile has its own registered boundary (§9.3)
-        if plan.request.snapshot.profile == ProfileName::None {
-            return super::uncontained::prepare(plan, sinks, deadline);
-        }
         // Never a bare name, so nothing but the resolved file runs.
         let bwrap = self.backend().map_err(|reason| {
             error(
@@ -340,6 +329,7 @@ impl Platform for LinuxPlatform {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::policy::ProfileName;
     use std::time::Duration;
 
     // Bubblewrap resolution (review F1, F2)
@@ -515,7 +505,7 @@ pub(super) mod tests {
         use crate::platform::{ContinuousDeadline, Platform as _, PreparedPlan, Sinks};
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
-        for profile in [ProfileName::Tool, ProfileName::None] {
+        for profile in [ProfileName::Tool, ProfileName::Agent] {
             let workspace = root.join(format!("{}-workspace", profile.as_str()));
             let attempt_dir = root.join(format!("{}-attempt", profile.as_str()));
             std::fs::create_dir(&workspace).unwrap();

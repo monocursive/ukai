@@ -76,7 +76,7 @@ fn unachievable_storage_ceilings_refuse_before_target_exec() {
     if !common::live() {
         return;
     }
-    for profile in ["tool", "none"] {
+    for profile in ["tool", "agent"] {
         for ceiling in ["storage=1", "inodes=1"] {
             let jail = Jail::new().unwrap();
             let ws = jail.root().join("workspace");
@@ -103,7 +103,7 @@ fn unachievable_storage_ceilings_refuse_before_target_exec() {
 }
 
 #[test]
-fn none_profile_reports_its_explicit_swap_ceiling() {
+fn tool_profile_reports_its_explicit_swap_ceiling() {
     if !common::live() {
         return;
     }
@@ -112,7 +112,7 @@ fn none_profile_reports_its_explicit_swap_ceiling() {
     std::fs::create_dir(&ws).unwrap();
     let run = jail
         .arg("run")
-        .args(["--profile", "none", "--limit", "swap=0"])
+        .args(["--profile", "tool", "--limit", "swap=0"])
         .arg("--workspace")
         .arg(&ws)
         .receipt()

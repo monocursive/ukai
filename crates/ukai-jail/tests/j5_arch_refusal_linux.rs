@@ -77,7 +77,6 @@ fn j5_an_riscv64_build_is_not_ready_and_refuses_contained_runs_before_exec() {
         "agent_unix_peer_mediation",
         "agent_inner_sandbox",
         "syscall_filter",
-        "closed_set_observation",
     ] {
         let row = row(&report, name);
         assert_eq!(row["status"], "unsupported", "{name}: {row:#}");
@@ -110,27 +109,6 @@ fn j5_an_riscv64_build_is_not_ready_and_refuses_contained_runs_before_exec() {
         );
         assert!(!target.exists(), "{profile}: the target ran");
     }
-    // `none` with observation off rests on no table and still runs.
-    let none = dirs.jail(
-        Some("riscv64"),
-        &[
-            "run",
-            "--profile",
-            "none",
-            "--observe",
-            "off",
-            "--",
-            "/usr/bin/touch",
-            "target-ran",
-        ],
-    );
-    assert_eq!(
-        none.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&none.stderr)
-    );
-    assert!(target.exists(), "none ran");
 }
 
 /// The seam cannot lift a refusal: naming the covered architecture (or

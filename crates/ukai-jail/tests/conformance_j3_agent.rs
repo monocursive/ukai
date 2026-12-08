@@ -2896,7 +2896,7 @@ os.execv(sys.argv[1], sys.argv[1:])\n";
         0x10200,
         "the wrapper blocks SIGUSR1 and SIGCHLD: {wrapped:x?}"
     );
-    for profile in ["tool", "agent", "none"] {
+    for profile in ["tool", "agent"] {
         for (label, expected, wrap) in [("plain", plain, false), ("wrapped", wrapped, true)] {
             let jail = || {
                 if wrap {
@@ -3637,14 +3637,6 @@ fn review_every_contained_profile_refuses_a_socket_family_outside_the_list() {
                 .all(|address| matches!(address.as_str(), Some("127.0.0.1" | "::1"))),
         "host localhost resolves only to loopback: {host}"
     );
-    let c = case("none");
-    let run = c.jail.target(py(FAMILIES, &[])).run().unwrap();
-    assert_eq!(run.code(), Some(0), "none: {}", run.stderr_text());
-    common::settled(&run);
-    let none = py_out(&run);
-    for (label, value) in host.as_object().unwrap() {
-        assert_eq!(&none[label], value, "none is untouched: {label}");
-    }
     let outside = [
         "AF_VSOCK",
         "AF_ALG",

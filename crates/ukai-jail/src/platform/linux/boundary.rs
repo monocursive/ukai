@@ -629,7 +629,6 @@ pub(super) fn create(
 ) -> Result<Run<Boundary>, JailError> {
     let snapshot = plan.request.snapshot.clone();
     refuse_privileged_supervisor()?;
-    refuse_uncontained(&snapshot)?;
     let observe_on = snapshot.observation.mode == ObserveMode::On;
     let exe = std::env::current_exe().map_err(|err| {
         preparing(
@@ -751,20 +750,6 @@ pub(super) fn create(
         bwrap_status: None,
     };
     Ok(Run::new(state, boundary))
-}
-
-/// Refuses the uncontained `none` profile, which `prepare` hands to its own
-/// boundary before this one is asked.
-fn refuse_uncontained(snapshot: &PolicySnapshot) -> Result<(), JailError> {
-    if snapshot.profile.is_contained() {
-        return Ok(());
-    }
-    Err(error(
-        ErrorCode::InternalError,
-        ErrorStage::Preparing,
-        Remediation::InspectState,
-        "the contained boundary was asked to run the uncontained `none` profile".to_owned(),
-    ))
 }
 
 /// The state root of the attempt directory `<data>/attempts/<id>`: two

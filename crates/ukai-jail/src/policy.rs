@@ -25,6 +25,9 @@ use crate::records::{
 pub(crate) mod path;
 
 /// The built-in profile a policy is based on (§6.3, north star §4.2).
+///
+/// The uncontained `none` profile was removed in 0.2.0; every built-in profile
+/// runs under containment.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileName {
@@ -34,18 +37,11 @@ pub enum ProfileName {
     Tool,
     /// A package build.
     Build,
-    /// An explicit uncontained run.
-    None,
 }
 
 impl ProfileName {
     /// Every built-in profile.
-    pub const ALL: [ProfileName; 4] = [
-        ProfileName::Agent,
-        ProfileName::Tool,
-        ProfileName::Build,
-        ProfileName::None,
-    ];
+    pub const ALL: [ProfileName; 3] = [ProfileName::Agent, ProfileName::Tool, ProfileName::Build];
 
     /// The wire spelling, the one table of names: [`ProfileName::parse`]
     /// reads it, and a test holds the serde spelling to it.
@@ -55,7 +51,6 @@ impl ProfileName {
             ProfileName::Agent => "agent",
             ProfileName::Tool => "tool",
             ProfileName::Build => "build",
-            ProfileName::None => "none",
         }
     }
 
@@ -67,10 +62,16 @@ impl ProfileName {
             .find(|profile| profile.as_str() == text)
     }
 
-    /// Whether this profile applies containment at all.
+    /// Whether `text` names the removed `none` profile (0.2.0).
+    #[must_use]
+    pub fn is_removed_none(text: &str) -> bool {
+        text == "none"
+    }
+
+    /// Whether this profile applies containment (always true since 0.2.0).
     #[must_use]
     pub fn is_contained(self) -> bool {
-        !matches!(self, ProfileName::None)
+        true
     }
 }
 
@@ -2079,24 +2080,17 @@ impl<'a> LayerStep<'a> {
 
 /// Why `profile` cannot apply the network `mode` a layer asks for, if it
 /// cannot. Only `agent` starts a proxy (§6.1: `tool` and `build` reject proxy
-/// grants), and the contained profiles always run in a network namespace of
-/// their own (§10: "`tool` and `build` have no network proxy and no host
-/// network access"), so `host` is `none`'s alone. A snapshot recording a mode
-/// the boundary never applies would be a grant that never applied. `none`
-/// asking for `none` is left to its requirements, which refuse it as
-/// unsatisfiable (I02).
+/// grants), and every built-in profile runs in a network namespace of its own
+/// (direct host networking is unsupported since 0.2.0).
 fn unapplied_network_mode(profile: ProfileName, mode: NetworkMode) -> Option<String> {
     match (profile, mode) {
-        (ProfileName::Agent, NetworkMode::Proxy)
-        | (ProfileName::None, NetworkMode::Host)
-        | (_, NetworkMode::None) => None,
+        (ProfileName::Agent, NetworkMode::Proxy) | (_, NetworkMode::None) => None,
         (_, NetworkMode::Proxy) => Some(format!(
             "the `{}` profile has no proxy (jail-v1 §6.1); only `agent` does",
             profile.as_str()
         )),
         (_, NetworkMode::Host) => Some(format!(
-            "the `{}` profile runs in a network namespace of its own; only `none` uses the \
-             host network",
+            "the `{}` profile runs in a network namespace of its own; host networking is unsupported",
             profile.as_str()
         )),
     }

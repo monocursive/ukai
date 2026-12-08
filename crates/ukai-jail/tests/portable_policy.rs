@@ -270,7 +270,7 @@ fn host_grants_follow_the_mode_their_own_layer_sets() {
         ukai_jail::policy::resolve(&inputs)
     };
     let config = || LayerOrigin::OperatorConfig("config.toml".to_owned());
-    for profile in [ProfileName::Tool, ProfileName::Build, ProfileName::None] {
+    for profile in [ProfileName::Tool, ProfileName::Build] {
         let error = resolve(profile, config(), &proxy_with_host)
             .expect_err("no proxy outside `agent`, whatever a layer writes");
         assert_eq!(error.code, ErrorCode::InvalidConfig, "{profile:?}");
@@ -1478,8 +1478,8 @@ fn p02_widening_through_a_launch_profile_refuses_with_its_key_path() {
     );
     refuses(
         files.plan(&with("none", "plain")),
-        ErrorCode::PolicyWidening,
-        "--launch",
+        ErrorCode::InvalidConfig,
+        "--profile",
     );
     // The same files are accepted where the profile permits them.
     assert!(files.plan(&with("agent", "creds")).is_ok());

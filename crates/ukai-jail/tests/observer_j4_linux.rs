@@ -20,16 +20,16 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::Value;
 #[cfg(not(target_arch = "x86_64"))]
 use ukai_fixture::harness;
-use ukai_fixture::harness::{Jail, Run};
 use ukai_jail::platform::linux::tracer::{
     ClosedOp, GapReason, OpSet, TracerConfig, TracerEvent, narrowing_filter_bytes,
 };
 
-// The shared tracer scaffolding, and the contract checks for the two `none`
-// receipts below.
+#[cfg(target_arch = "aarch64")]
+#[path = "fixtures/arm64_exec_control.rs"]
+mod arm64_exec_control;
+
 mod common;
 
 use common::observer::{
@@ -639,173 +639,4 @@ fn j4_d6_critical_facts_survive_a_full_lifecycle_backlog() {
         observed.events.last(),
         Some(TracerEvent::Finished)
     ));
-}
-
-// ===========================================================================
-// The same two defects, end to end, in a `none` receipt
-// ===========================================================================
-
-fn none_run(work: &Work, evidence: &str, argv: &[&str]) -> Run {
-    let workspace = work.dir().join("workspace");
-    std::fs::create_dir_all(&workspace).expect("the workspace");
-    Jail::new()
-        .expect("a private harness")
-        .arg("run")
-        .arg("--profile")
-        .arg("none")
-        .arg("--evidence")
-        .arg(evidence)
-        .arg("--workspace")
-        .arg(&workspace)
-        .trace()
-        .control()
-        .target(argv.iter().map(OsString::from))
-        .run()
-        .expect("the jail runs")
-}
-
-fn gap_reasons(receipt: &Value) -> Vec<String> {
-    receipt["observer"]["gaps"]
-        .as_array()
-        .map(|gaps| {
-            gaps.iter()
-                .filter_map(|gap| gap["reason"].as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// D1 in a receipt: a `none` child with its own notification listener. The
-/// receipt must not read `active`, and strict evidence stops the attempt.
-#[test]
-fn j4_d1_none_a_child_listener_degrades_the_receipt_and_strict_stops() {
-    let _serial = serial();
-    if !common::delegated_leaf() {
-        return;
-    }
-    let Some(work) = setup("d1-none") else {
-        return;
-    };
-    let helper = work.helper_s();
-    let run = none_run(&work, "strict", &[&helper, "idle-listener"]);
-    let receipt = common::settled(&run);
-    let reasons = gap_reasons(&receipt);
-    assert!(
-        reasons.iter().any(|r| r == "child_notification_listener"),
-        "the receipt must name the listener gap: {:#}",
-        receipt["coverage"]
-    );
-    for class in ["exec", "fs.write", "fs.deny", "net"] {
-        let entry = &receipt["coverage"][class];
-        assert_eq!(entry["status"], "degraded", "{class}: {entry:#}");
-        assert_eq!(entry["observed_count"], Value::Null, "{class}");
-    }
-    assert_eq!(
-        receipt["outcome"]["cause"], "evidence_loss",
-        "strict evidence stops the attempt: {:#}",
-        receipt["outcome"]
-    );
-}
-
-#[cfg(target_arch = "aarch64")]
-#[path = "fixtures/arm64_exec_control.rs"]
-mod arm64_exec_control;
-
-#[cfg(target_arch = "aarch64")]
-fn check_rejected_arm32_exec(work: &Work) {
-    // The caller reports the specific child whose execve the kernel refused.
-    // If ARM32 unexpectedly starts, BusyBox false exits unsuccessfully.
-    let caller = r#"
-import errno, os, subprocess
-root = "/usr/local/lib/ukai-conformance/"
-assert subprocess.check_output([root + "arm64/busybox", "echo", "native"], timeout=5) == b"native\n"
-pid = os.fork()
-if pid == 0:
-    try:
-        os.execve(root + "armhf/busybox", ["busybox", "false"], {})
-    except OSError as e:
-        os._exit(0 if e.errno == errno.ENOEXEC else 2)
-assert os.waitpid(pid, 0) == (pid, 0)
-print(pid)
-"#;
-    let run = none_run(work, "strict", &["/usr/bin/python3", "-I", "-c", caller]);
-    let receipt = common::settled(&run);
-    assert_eq!(run.code(), Some(0), "{}", run.stderr_text());
-    assert_eq!(receipt["outcome"]["code"], 0);
-    assert_eq!(receipt["policy"]["observe"], "on");
-    assert_eq!(receipt["policy"]["evidence"], "strict");
-    assert_eq!(receipt["observer"]["gaps"], serde_json::json!([]));
-    for class in ["exec", "fs.write", "fs.deny", "net"] {
-        assert_eq!(receipt["coverage"][class]["status"], "active", "{class}");
-        assert_eq!(receipt["coverage"][class]["gaps"], serde_json::json!([]));
-    }
-    let pid: i64 = run
-        .stdout_text()
-        .trim()
-        .parse()
-        .expect("refused child's PID");
-    let results: Vec<_> = run
-        .trace_events()
-        .iter()
-        .filter(|e| {
-            e["operation"] == "proc.exec" && e["stage"] == "result" && e["fields"]["pid"] == pid
-        })
-        .collect();
-    assert_eq!(results.len(), 1, "{results:#?}");
-    let e = results[0];
-    assert_eq!(e["source"], "audit");
-    assert_eq!(e["fields"]["syscall"], "execve");
-    assert_eq!(e["outcome"]["ok"], false);
-    assert_eq!(e["outcome"]["errno"], "ENOEXEC");
-    assert_eq!(e["outcome"]["return_value"], -i64::from(libc::ENOEXEC));
-}
-
-/// R01.8/D2: the receipt must match the ABI transition the kernel permits.
-#[test]
-fn j4_d2_none_receipt_matches_the_host_abi_control() {
-    let _serial = serial();
-    if !foreign_abis() || !common::delegated_leaf() {
-        return;
-    }
-    let Some(work) = setup("d2-none") else {
-        return;
-    };
-    #[cfg(target_arch = "aarch64")]
-    // A developer with cross-binutils can still exercise the original
-    // compat test without installing the release-only BusyBox controls.
-    if (harness::live_required()
-        || Path::new("/usr/local/lib/ukai-conformance/armhf/busybox").is_file())
-        && arm64_exec_control::kernel_rejects_arm32()
-    {
-        check_rejected_arm32_exec(&work);
-        return;
-    }
-    let Some(target) = foreign_target(&work) else {
-        return;
-    };
-    let argv: Vec<_> = target.argv.iter().map(String::as_str).collect();
-    let run = none_run(&work, "best-effort", &argv);
-    let receipt = common::settled(&run);
-    assert!(Path::new(&target.created).exists(), "the foreign call ran");
-    #[cfg(target_arch = "aarch64")]
-    assert_eq!(
-        std::fs::read(&target.created).expect("jailed ARM32 sentinel"),
-        b"arm32\n"
-    );
-    // Best-effort: the loss is an error of the run, not a stop of the child.
-    assert_eq!(
-        receipt["outcome"]["kind"], "exited",
-        "{:#}",
-        receipt["outcome"]
-    );
-    assert_eq!(receipt["outcome"]["code"], 0, "{:#}", receipt["outcome"]);
-    assert!(
-        gap_reasons(&receipt).iter().any(|r| r == "foreign_abi"),
-        "the receipt must name the foreign-ABI gap: {:#}",
-        receipt["coverage"]
-    );
-    for class in ["exec", "fs.write", "fs.deny", "net"] {
-        let entry = &receipt["coverage"][class];
-        assert_eq!(entry["status"], "degraded", "{class}: {entry:#}");
-    }
 }
