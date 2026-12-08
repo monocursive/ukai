@@ -66,7 +66,7 @@ remain retained for provenance. The released cold-boot VM preview is still the
 only published Mac download until the Phase 3 package is signed and notarized.
 
 You can [build the jail and try a small command](https://github.com/monocursive/ukai/blob/dev/docs/guide.md#build-and-check-your-host)
-today. [Stable 0.1.1 for the tested Ubuntu x86_64 and ARM64 configurations](https://github.com/monocursive/ukai/releases/tag/ukai-jail-v0.1.1)
+today. [Stable 0.2.0 for the tested Ubuntu x86_64 and ARM64 configurations](https://github.com/monocursive/ukai/releases/tag/ukai-jail-v0.2.0)
 is available; 0.1.0 covered x86_64 alone.
 
 The separate [Ukai VM preview for Apple Silicon](https://ukai.sh/guide/#macos-vm-preview)

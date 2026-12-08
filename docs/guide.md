@@ -14,7 +14,7 @@ You choose the files it can read or change, the services it can contact, and
 how long it can run. A receipt tells you which controls were applied and how
 the run ended.
 
-**Choose your host.** Stable 0.1.1 covers Ubuntu 26.04.1 LTS with bubblewrap
+**Choose your host.** Stable 0.2.0 covers Ubuntu 26.04.1 LTS with bubblewrap
 0.11.1, reference cgroup delegation and ptrace observation: kernel
 7.0.0-31-generic on x86_64 and kernel 7.0.0-43-generic on ARM64. The ARM64
 host was measured in an HVF virtual machine on Apple Silicon. Apple Silicon
@@ -31,7 +31,7 @@ Writing an integration? Start with [agents and scripts](#for-agents-and-scripts)
 The same installer detects your platform. The following commands are for Linux;
 Mac users should follow the [Mac quickstart](#macos-vm-preview).
 
-[Ukai Jail 0.1.1 for Linux x86_64 and ARM64](https://github.com/monocursive/ukai/releases/tag/ukai-jail-v0.1.1)
+[Ukai Jail 0.2.0 for Linux x86_64 and ARM64](https://github.com/monocursive/ukai/releases/tag/ukai-jail-v0.2.0)
 installs into `~/.local/bin`. Install bubblewrap first. The bootstrap needs
 Bash, curl, tar, and sha256sum or shasum. The packaged executable requires
 glibc 2.39 or newer. The [runtime audit](https://github.com/monocursive/ukai/blob/ukai-jail-v0.1.0/docs/security-audit-2026-11-18-linux.md)
@@ -264,7 +264,7 @@ for the packaged release.
 ## Verify a supplied package
 
 For offline installation, save the [Bash installer](https://ukai.sh/install.sh)
-and the archive for your architecture from the [stable release](https://github.com/monocursive/ukai/releases/tag/ukai-jail-v0.1.1).
+and the archive for your architecture from the [stable release](https://github.com/monocursive/ukai/releases/tag/ukai-jail-v0.2.0).
 The installer verifies its embedded SHA-256 pin even when the archive comes from
 a local directory. No checksum manifest or signature tool is needed:
 

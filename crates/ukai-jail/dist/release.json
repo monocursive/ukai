@@ -1,9 +1,9 @@
 {
     "repository": "monocursive/ukai",
     "jail": {
-        "version": "0.1.1",
+        "version": "0.2.0",
         "tag_prefix": "ukai-jail-v",
-        "published_tag": "ukai-jail-v0.1.1",
+        "published_tag": "ukai-jail-v0.2.0",
         "publication_scope": "linux-x86_64-arm64-stable",
         "unsupported_clauses": [
             "K23.1",

@@ -30,7 +30,7 @@ const steps = [
 const limits = [
   'An agent can still change the files you make writable and send readable data to the hosts you allow. Keep grants small and review isolated diffs before applying.',
   'Default chokepoint mode enforces all kernel and proxy boundaries with low overhead while leaving per-process exec and direct connects unobserved unless --trace is passed; the receipt states what was covered.',
-  'Containment relies on the host kernel. Published stable 0.1.1 covers the qualified Ubuntu 26.04.1 LTS x86_64 and ARM64 configurations.',
+  'Containment relies on the host kernel. Published stable 0.2.0 covers the qualified Ubuntu 26.04.1 LTS x86_64 and ARM64 configurations.',
   'The published Mac preview runs offline Linux ARM64 commands in a disposable VM. On source builds, macOS unifies on a warm Linux ARM64 microVM with host-side vaulting; native macOS Mach-O binaries and Xcode SDKs remain out of scope.',
 ];
 // A real run on the Linux reference host (x86_64, Ubuntu 26.04), 15 October 2026,
@@ -267,7 +267,7 @@ const renamedVm = vmCommand !== 'ukai-vm';
         <article class="platform">
           <p class="eyebrow">Local · Linux &amp; Apple Silicon</p>
           <h3>Run agents and CLI tools locally.</h3>
-          <p>Stable 0.1.1 for Ubuntu x86_64 &amp; ARM64 (<code>ukai doctor --fix</code> guides Ubuntu 24.04 setup). Apple Silicon macOS 27+ uses the signed VM preview today, with a unified warm microVM backend in source builds.</p>
+          <p>Stable 0.2.0 for Ubuntu x86_64 &amp; ARM64 (<code>ukai doctor --fix</code> guides Ubuntu 24.04 setup). Apple Silicon macOS 27+ uses the signed VM preview today, with a unified warm microVM backend in source builds.</p>
           <ActionLink href="/guide/#install-ukai-jail">Local quickstart</ActionLink>
         </article>
         <article class="platform">

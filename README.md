@@ -50,7 +50,7 @@ vaulted secrets, Copy-on-Write isolation (`isolate: true`), and a reviewed
 - uses: actions/checkout@v4
   with:
     persist-credentials: false
-- uses: monocursive/ukai/action@<commit>   # ukai-jail-action-v0.1.1
+- uses: monocursive/ukai/action@<commit>   # ukai-jail-action-v0.2.0
   with:
     launch: claude
     isolate: true
@@ -66,7 +66,7 @@ vaulted secrets, Copy-on-Write isolation (`isolate: true`), and a reviewed
 
 ## Release status and platform support
 
-- **Linux x86_64 and ARM64 (native):** [Stable 0.1.1](https://github.com/monocursive/ukai/releases/tag/ukai-jail-v0.1.1)
+- **Linux x86_64 and ARM64 (native):** [Stable 0.2.0](https://github.com/monocursive/ukai/releases/tag/ukai-jail-v0.2.0)
   is qualified on Ubuntu 26.04.1 LTS with bubblewrap 0.11.1, reference cgroup
   delegation, and ptrace observation (`x86_64` kernel 7.0.0-31-generic and
   `ARM64` kernel 7.0.0-43-generic). Check any Linux host — and print targeted

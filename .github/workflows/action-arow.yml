@@ -25,7 +25,7 @@ defaults:
   run:
     shell: bash
 env:
-  UKAI_ACTION_VERSION: 0.1.1
+  UKAI_ACTION_VERSION: 0.2.0
   T: .github/action-tests
 jobs:
   arow:

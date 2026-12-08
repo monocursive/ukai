@@ -4,18 +4,18 @@
 class Ukai < Formula
   desc "Zero-secret-exposure sandbox for coding agents and command-line tools"
   homepage "https://ukai.sh"
-  version "0.1.1"
+  version "0.2.0"
   license "MIT"
 
   on_linux do
     on_intel do
       url "https://github.com/monocursive/ukai/releases/download/ukai-jail-v#{version}/ukai-jail-#{version}-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "9bbf4b6e33b18f51bd2f85a30b4084ef1a38e8fe5237dbe5d10e1bba7d2bc72c"
+      sha256 "e0fbb10865984448d53e8c96a0777ae5c694d434c3455194f00563fbc83fca38"
     end
 
     on_arm do
       url "https://github.com/monocursive/ukai/releases/download/ukai-jail-v#{version}/ukai-jail-#{version}-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "97d47720204fa89178fb7e8e1d9acde63d9668a43c2e131abb27ae6eb2364763"
+      sha256 "87d94caf96a8ba850c1fb0394c2696cd550a2ab4e7039fe4556672c8f56d2a74"
     end
   end
 

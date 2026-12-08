@@ -2502,7 +2502,7 @@
     "crates/ukai-jail/dist/UNICODE_LICENSE": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
     "crates/ukai-jail/dist/WEBPKI_ROOTS_LICENSE": "e271993808fec50ab29350b39539cdec611a9103f827e0aa26d61da70e2d33f8",
     "crates/ukai-jail/dist/notices.py": "de63fc7141d16a3abea9e3d1d30cbca4835fdbc937305017ed5c1bc7b10e9e22",
-    "crates/ukai-jail/dist/release.json": "057a91017dd61c50ded7e8b57847ce5dfc275d36f6ff65aed9e24cb1949f3f8e",
+    "crates/ukai-jail/dist/release.json": "5191ce2a486e0c7aaecf8d2425fe7db68de3241e6a2c2106ed735832496b5e93",
     "crates/ukai-records/Cargo.toml": "c13609044b387af128792c8dcbc562d80cb08ef87c8c6404190de05744b4582e",
     "rust-toolchain.toml": "740e56dec60a3bf551dcecbc05811bb86fba460a57d9a7fe1e706d8a35de4543"
   },

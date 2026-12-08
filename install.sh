@@ -5,7 +5,7 @@ main() (
     umask 077
     export LC_ALL=C
     repository=https://github.com/monocursive/ukai
-    version=0.1.1
+    version=0.2.0
     macos_version=0.1.0-preview.1
     version_selected=false
     prefix=${HOME:?HOME must be set}/.local/bin
@@ -126,6 +126,8 @@ EOF
         0.1.0-rc.8:x86_64-unknown-linux-gnu) expected='176514f7ec07ef955429683067e2d83778a22998ae460930e507584ec0c71592' ;;
         0.1.1:aarch64-unknown-linux-gnu) expected='97d47720204fa89178fb7e8e1d9acde63d9668a43c2e131abb27ae6eb2364763' ;;
         0.1.1:x86_64-unknown-linux-gnu) expected='9bbf4b6e33b18f51bd2f85a30b4084ef1a38e8fe5237dbe5d10e1bba7d2bc72c' ;;
+        0.2.0:aarch64-unknown-linux-gnu) expected='87d94caf96a8ba850c1fb0394c2696cd550a2ab4e7039fe4556672c8f56d2a74' ;;
+        0.2.0:x86_64-unknown-linux-gnu) expected='e0fbb10865984448d53e8c96a0777ae5c694d434c3455194f00563fbc83fca38' ;;
         *) fail "no pinned SHA-256 for $version ($target); download the current installer, or select with --version one that ships this target" ;;
     esac
     # END SHA256 PINS
