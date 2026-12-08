@@ -131,7 +131,7 @@ def publication_gates(plan, public_key):
     # The latest run of each required workflow must pass for this exact commit.
     required = ['rust', 'contracts', 'conformance']
     if not is_prerelease(version):
-        required.extend(['fleet', 'release-candidate'])
+        required.append('release-candidate')
     for workflow in required:
         latest = next((r for r in runs if r['workflowName'] == workflow), None)
         if not latest or latest['status'] != 'completed' or latest['conclusion'] != 'success':

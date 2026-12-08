@@ -78,7 +78,7 @@ impl Harness {
             .env("UKAI_CONFIG_DIR", &self.config)
             .current_dir(&self.work)
             .arg("-c")
-            .arg("exec 3<&- 4<&- 5<&- 6<&-; exec \"$@\"")
+            .arg("exec 3<&- 4<&- 5<&- 6<&- 9<&-; exec \"$@\"")
             .arg("sh")
             .arg(env!("CARGO_BIN_EXE_ukai-jail"))
             .args(arguments)
@@ -695,7 +695,7 @@ fn an_invalid_channel_descriptor_refuses_before_preparation() {
         // A descriptor that is not open at all.
         vec!["run", "--control-fd", "9", "--", "/usr/bin/true"],
     ] {
-        let output = harness.run(&arguments);
+        let output = harness.run_with_closed_fds(&arguments);
         assert_eq!(
             output.status.code(),
             Some(125),

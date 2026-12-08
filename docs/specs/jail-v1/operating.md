@@ -112,38 +112,50 @@ systemd-run --user --scope --quiet ukai-jail run -- make test
 ## Commands
 
 ```text
-ukai-jail NAME [ARG]...
-ukai-jail run [--profile agent|tool|build|none|FILE] [--launch NAME [--from-path]]
-  [--workspace PATH] [--scratch PATH] [--rw PATH]... [--ro PATH]...
-  [--deny-read PATH]... [--allow-host HOST[:PORT]]... [--limit KEY=VALUE]...
-  [--observe on|off] [--evidence strict|best-effort]
+ukai NAME [ARG]...
+ukai run [--profile agent|tool|build|FILE] [--launch NAME [--from-path]]
+  [--workspace PATH] [--scratch PATH] [--isolate]
+  [--toolchain rust|python|node|go]... [--registry crates|pypi|npm|go]...
+  [--rw PATH]... [--ro PATH]... [--deny-read PATH]...
+  [--allow-host HOST[:PORT]]... [--limit KEY=VALUE]...
+  [--trace | --observe on|off] [--evidence strict|best-effort]
   [--state attempt|persistent] [--terminal auto|detach]
   [--receipt PATH] [--trace-fd N] [--control-fd N] [--gate-fd N]
   [--attempt-id ID] [--label-only] [--quiet] [-- PROGRAM [ARG]...]
-ukai-jail tail [--attempt ID] [--follow] [--json] [--since TIME]
-ukai-jail tail --summary [--attempt ID] [--json]
-ukai-jail explain [--profile …] [--launch NAME [--from-path]] [the run overrides] [--terminal auto|detach] [--json]
-ukai-jail doctor [--profile NAME|FILE] [--launch NAME [--from-path]] [--workspace PATH] [--json]
-ukai-jail credential set [--force] ID
-ukai-jail credential rm ID
-ukai-jail state list [--json]
-ukai-jail state show NAME [--workspace PATH]
-ukai-jail state rm NAME [--workspace PATH]
-ukai-jail gc [--dry-run] [--json]
-ukai-jail version [--json]
+ukai diff [--attempt ID] [--stat] [--json]
+ukai apply [--attempt ID] [--allow-sensitive] [--dry-run] [--json]
+ukai discard [--attempt ID] [--json]
+ukai init [--workspace PATH] [--force]
+ukai allow host HOST[:PORT] | path [--rw] PATH | project [--workspace PATH]
+ukai log|tail [--attempt ID] [--follow] [--json] [--since TIME]
+ukai log|tail --summary [--attempt ID] [--json]
+ukai explain [--profile …] [--launch NAME [--from-path]] [the run overrides] [--terminal auto|detach] [--json]
+ukai doctor [--profile NAME|FILE] [--launch NAME [--from-path]] [--workspace PATH] [--fix] [--json]
+ukai auth|credential ls|list [--json]
+ukai auth|credential set [--force] ID
+ukai auth|credential rm ID
+ukai state ls|list [--json]
+ukai state show NAME [--workspace PATH]
+ukai state rm NAME [--workspace PATH]
+ukai gc [--dry-run] [--json]
+ukai vm status|stop|reset [--json]     # Apple Silicon macOS
+ukai version [--json]
 ```
 
-- **`ukai-jail NAME [ARG]...`** is exactly `ukai-jail run --launch NAME
+*(Both `ukai` and the compatibility alias `ukai-jail` invoke the same binary. The uncontained `none` profile was removed in `0.2.0`; passing `--profile none`, `jail.profile = "none"`, `extends = "none"`, or `launch.jail = "none"` refuses with exit 2.)*
+
+- **`ukai NAME [ARG]...`** (or `ukai-jail NAME [ARG]...`) is exactly `ukai run --launch NAME
   --from-path -- ARG...`: the same policy and argv digests. Every word after
   `NAME` is the agent's, so an agent flag is never taken for a jail flag; use
-  the long form to add jail options. Built-in verbs (`run`, `tail`, `learn`,
-  `explain`, `doctor`, `gc`, `version`, `help`, `credential`, `state`) win, so a launch
+  the long form to add jail options. Built-in verbs (`run`, `tail`, `log`, `learn`,
+  `explain`, `doctor`, `gc`, `version`, `help`, `credential`, `auth`, `state`,
+  `diff`, `apply`, `discard`, `init`, `allow`, and `vm` on macOS) win, so a launch
   profile named like one is reachable only through `run --launch`, and
   `doctor --launch` says so. A word that is neither exits 2 naming both
   readings (`no verb or launch profile `claud``).
 - **`--from-path`** (with `--launch NAME`) turns on the zero-config defaults
   of [Zero-config launch](#zero-config-launch---from-path). It refuses
-  `--attempt-id` and `--profile none` (exit 2). A managed `--gate-fd` owner
+  `--attempt-id` (exit 2). A managed `--gate-fd` owner
   may use it with attempt state and detached execution, independently
   authorizing the resolved argv and derived grants as described below.
 - **A workspace that is `/`, your home directory or an ancestor of it is
@@ -151,8 +163,8 @@ ukai-jail version [--json]
   was chosen: `--workspace`, the invocation directory, or `--from-path`
   discovery (`policy_widening`, key `--workspace`, exit 125). Your home holds
   your shell start-up files, SSH keys and agent credentials. Run from a
-  project directory or pass `--workspace`; there is no flag to bypass it
-  (`--profile none`, which grants no workspace, is unaffected). "Home" is both
+  project directory or pass `--workspace`; there is no flag to bypass it.
+  "Home" is both
   `HOME` and the user database's entry for your uid. `explain` and `doctor`
   without `--from-path` inspect such a plan instead of refusing it; `doctor`
   says so (see [doctor](#doctor)).
@@ -160,7 +172,7 @@ ukai-jail version [--json]
   (`roots.cwd` in the policy snapshot, so it is in the digest), and at the
   workspace root otherwise.
 
-- **`run`** prepares the boundary, attaches the observer, writes a prepared
+- **`run`** prepares the boundary, writes a prepared
   receipt, releases the command, waits for it, ends and verifies its whole
   tree, and writes the settled receipt. `PROGRAM` and its arguments are passed
   as literal bytes, never through a shell; if you want a shell, name it
@@ -168,11 +180,26 @@ ukai-jail version [--json]
   (under a contained profile, `/usr/local/bin:/usr/bin:/bin`) and must be
   visible under the policy, with its interpreter and libraries. Defaults:
   profile `tool` (or the launch profile's), the invocation directory as
-  workspace, a private scratch directory, observation on, strict evidence. The child's stdin, stdout and
+  workspace, a private scratch directory, boundary-native chokepoint telemetry
+  (`--trace` or `--observe on` enables `ptrace` closed-set tracing), strict evidence. The child's stdin, stdout and
   stderr are passed through untouched; `run` has no JSON mode. When stderr is
   a terminal, `run` ends with a few summary lines and then
   `ukai-jail: receipt <path>` (see [the end-of-run
   summary](#the-end-of-run-summary)); `--quiet`, or `summary = false` under
+- **`--isolate`, `diff`, `apply`, `discard`** run the workspace read-only
+  beneath a private Copy-on-Write `overlayfs` upper layer (on Linux and the
+  macOS warm microVM). After settlement, inspect changes with `ukai diff`
+  (`--stat`), merge them into the host workspace with `ukai apply` (protected
+  `.git/**` and `.ukai/**` paths are never auto-applied; sensitive build and
+  workflow paths require `--allow-sensitive`), or drop them with `ukai discard`.
+- **`--toolchain` & `--registry`** add read-only `O_PATH`-pinned host language
+  toolchains (`rust`, `python`, `node`, `go`) with scratch caches and opt-in
+  TLS-only package registry host groups (`crates`, `pypi`, `npm`, `go`, `agent`
+  profile only), recorded with explicit provenance in `explain` and the receipt.
+- **`init` & `allow`** detect project toolchains to draft a commented
+  `ukai.toml` (`ukai init`) and save operator host/path grants or exact
+  SHA-256-pinned approvals for a repository's `[requests]` block (`ukai allow
+  project`).
   `[jail]` in `config.toml`, prints neither, and errors still print. With
   stderr a pipe or a file, `run` adds no byte to it.
 - **`run --terminal auto|detach`** and **`run --state attempt|persistent`**:
@@ -295,12 +322,14 @@ the child sees is a sanitized copy that drops the host's `search`/`domain`
 lines (the child's resolver is unreachable in its network namespace anyway).
 
 `--profile FILE` selects an operator profile file that `extends` one built-in
-contained profile and may only narrow or add finite limits. A project's
+contained profile (`agent`, `tool`, or `build`) and may only narrow or add finite limits. A project's
 `ukai.toml` at the workspace root can only narrow: it may not select a
-profile, add a grant, raise or remove a limit, weaken coverage or evidence,
-add credentials or select `none`; each refuses before anything is prepared,
+profile, add a grant, raise or remove a limit, weaken coverage or evidence, or
+add credentials; each refuses before anything is prepared,
 naming the key (`policy_widening`, or `invalid_config` for a key a project
-file cannot have). Only `--profile none` selects `none`.
+file cannot have). Project `[requests]` blocks are ignored unless the operator
+explicitly approves their SHA-256 digest via `ukai allow project`. The
+uncontained `none` profile was removed in `0.2.0`.
 
 Grants (`--rw`, `--ro`, `--deny-read` and their operator-file forms) are
 checked against the objects they resolve to. A grant of the host's `/proc`,
@@ -1018,7 +1047,7 @@ release never starts a second command. If you die before release, the command
 never runs; if you die during release, it runs at most once. The supervisor
 records its direct parent's identity and arms a parent-death signal, so under
 the contained profiles the death of that parent takes the supervisor and the
-tree with it, while under `none` it leaves the accepted unknown case. A
+tree with it. A
 timed-out attempt is not retried by reusing its gate; reconcile it (`gc`) and
 start a new attempt. Matching digests prove the snapshot's identity, not that
 its permissions were authorized: authorization is yours.
@@ -1028,8 +1057,7 @@ file descriptors while waiting. After a valid release it repeats the native
 path/ownership checks, and the Linux launcher checks its executable pins
 before exec. Replacing the program or install root during the wait refuses;
 `@program` credential bindings and all ordinary source checks remain in force.
-Managed label-only and persistent-state runs remain refused, and
-`--from-path --profile none` remains refused. The gate is detached and adds no
+Managed label-only and persistent-state runs remain refused. The gate is detached and adds no
 credential or filesystem authority.
 
 ## Reading a receipt

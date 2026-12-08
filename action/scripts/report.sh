@@ -90,7 +90,7 @@ ov_sha=
     fi
     printf '%s\n' "$host_line"
     if [ -f "$artifact/overlay.json" ]; then
-        ov_status= ov_added=0 ov_mod=0 ov_del=0 ov_blocked= ov_sensitive=
+        ov_status='' ov_sha='' ov_added=0 ov_mod=0 ov_del=0 ov_blocked='' ov_sensitive=''
         while IFS='=' read -r k v; do
             case "$k" in
                 status) ov_status=$v ;;
@@ -104,9 +104,13 @@ ov_sha=
         done < <(python3 -I "$FACTS_PY" overlay "$artifact/overlay.json" 2>/dev/null || true)
         if [ -n "$ov_status" ]; then
             printf '\n#### Isolated workspace overlay\n\n'
+            # shellcheck disable=SC2016 # Markdown backticks, not an expansion
             printf -- '- Status: `%s` (+%s ~%s -%s)\n' "$ov_status" "$ov_added" "$ov_mod" "$ov_del"
+            # shellcheck disable=SC2016 # Markdown backticks, not an expansion
             [ -z "$ov_sha" ] || printf -- '- Patch digest: `%s` (`overlay.patch` in artifact)\n' "$ov_sha"
+            # shellcheck disable=SC2016 # Markdown backticks, not an expansion
             [ -z "$ov_blocked" ] || printf -- '- **Blocked paths (never auto-applied):** `%s`\n' "$ov_blocked"
+            # shellcheck disable=SC2016 # Markdown backticks, not an expansion
             [ -z "$ov_sensitive" ] || printf -- '- **Sensitive paths touched:** `%s`\n' "$ov_sensitive"
         fi
     fi

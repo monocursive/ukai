@@ -75,7 +75,7 @@ jobs:
         # The xtask driver validates the contract locally, copies the tree to a
         # per-run directory on the host, builds it, runs `doctor --json`
         # against the expected-capability manifest, runs the plain-session
-        # smoke leg (a `tool` run, a `none` run and `doctor` with no
+        # smoke leg (a `tool` run and `doctor` with no
         # systemd-run around them), probes I01 (no ledger, fleet or BEAM),
         # collects the host manifest (evidence/host-manifest.txt, its only
         # writer),

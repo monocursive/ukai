@@ -158,5 +158,10 @@ for ((i=0; i<${#commands[@]}; i++)); do
   activated+=("$i")
   mv -f "$work/activate-$name" "$link"
 done
+if [[ ! -e "$prefix/bin/ukai" && ! -L "$prefix/bin/ukai" ]]; then
+  ln -s ukai-jail "$prefix/bin/ukai"
+elif [[ -L "$prefix/bin/ukai" && $(readlink "$prefix/bin/ukai") == ukai-jail ]]; then
+  ln -sf ukai-jail "$prefix/bin/ukai"
+fi
 installed=1
-printf '\nInstalled %s/bin/ukai-vm and %s/bin/ukai-jail\nAdd %s/bin to PATH, then run ukai-vm doctor.\n' "$prefix" "$prefix" "$prefix"
+printf '\nInstalled %s/bin/ukai-vm, %s/bin/ukai-jail, and %s/bin/ukai\nAdd %s/bin to PATH, then run ukai doctor.\n' "$prefix" "$prefix" "$prefix" "$prefix"

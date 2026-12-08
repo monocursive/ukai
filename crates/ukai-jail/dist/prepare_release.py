@@ -154,17 +154,17 @@ def assemble(stages, revision, inputs, version, out, signing_key=None, public_ke
     else:
         heading = f'# Ukai Jail {version} — stable Linux x86_64\n\nQualified host: {STABLE_HOST}\n\n'
     (out / 'RELEASE_NOTES.md').write_text(
-        heading + 'This release installs the standalone `ukai-jail` executable.\n\n'
+        heading + 'This release installs the standalone `ukai` sandbox binary (with `ukai-jail` compatibility alias).\n\n'
         'After this release is published, install with:\n\n```sh\n'
         'curl --proto "=https" --tlsv1.2 -fsSL '
         f'https://github.com/{REPOSITORY}/releases/download/{jail_tag(version)}'
         '/bootstrap.sh | bash\n```\n\n'
         'Requires Bash, curl, tar, and sha256sum or shasum. '
         'The installer checks embedded SHA-256 hashes before extracting or executing the archive. '
-        'The GNU/Linux binaries require glibc 2.39 or newer; Alpine/musl is unsupported. '
+        'The GNU/Linux binaries require glibc 2.39 or newer; static musl archives can be staged separately. '
         'Installs to `~/.local/bin`; no sudo or Rust compiler. '
-        'Install bubblewrap separately before running contained commands.\n\n'
-        'Ubuntu 24 stock execution remains refused. Previously documented host limitations remain in force '
+        'Install bubblewrap (>= 0.11.1) before running contained commands, or run `ukai doctor --fix` for Ubuntu 24.04/26.04 setup commands.\n\n'
+        'Previously documented host limitations remain in force '
         'unless superseded by matching validation; architecture or installation does not waive them.\n'
         'Real-agent reliability remains experimental: attach the completed compatibility record before changing that claim.\n'
         'Maintainers can also verify the signed SHA256SUMS with an independently trusted public key.\n')
@@ -188,7 +188,7 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     native = commands.add_parser('stage')
     native.add_argument('--binary', type=Path, required=True)
-    native.add_argument('--target', choices=TARGETS, required=True)
+    native.add_argument('--target', choices=ALL_LINUX_ELF_MACHINE, required=True)
     native.add_argument('--version', required=True)
     release = commands.add_parser('assemble')
     release.add_argument('--stage', type=Path, action='append', required=True)

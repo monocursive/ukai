@@ -6,10 +6,10 @@ earlier pin, so the installer still accepts each release it ever named.
 """
 import re
 
-from coordinates import LINUX_TARGETS, PIN_BLOCK as BLOCK, VM_TARGET, pin_entries, release_targets
+from coordinates import ALL_LINUX_TARGETS, PIN_BLOCK as BLOCK, VM_TARGET, pin_entries, release_targets
 from package import VERSION
 
-LINUX = set(LINUX_TARGETS)
+LINUX = set(ALL_LINUX_TARGETS)
 PIN_TARGETS = LINUX | {VM_TARGET}
 
 

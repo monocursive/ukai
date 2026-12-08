@@ -1372,7 +1372,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ukai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "ukai-fixture"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "libc",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "ukai-jail"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "ukai-ledger"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "jsonschema",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "ukai-records"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -1735,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "serde",

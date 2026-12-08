@@ -7,9 +7,9 @@ lives here, not in the binary: `doctor` reports every launch profile
 `experimental` (jail-v1 §§14.1, 15, revision 19). No record stores a token, a
 credential, or a vendor-state archive.
 
-Current embedded starter profiles: `opencode`, `claude`, `codex`, `cursor`,
-`aider`, `goose`, `gemini`, `amp`, `cline`, `copilot`, `kilo`, `auggie`,
-`droid`, and `pi`. Combinations remain **experimental** beyond the exact evidence recorded below.
+Current embedded Tier-1 vault-backed starter profiles: `claude`, `codex`,
+`opencode`, and `gemini` (earlier stub profiles were removed in `0.2.0`).
+Combinations remain **experimental** beyond the exact evidence recorded below.
 The October 8 current-input matrix has mixed results and incomplete repetitions;
 its successful cases do not establish general reliability.
 `doctor --launch` proves resolution and host capabilities, not vendor

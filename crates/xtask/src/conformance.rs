@@ -719,14 +719,14 @@ pub fn contract_validation_argv() -> (String, Vec<String>) {
 
 // ------------------------------------------------------ plain-session smoke
 
-/// The plain-session smoke leg (revision 18, §9.3): a `tool` run, a `none`
-/// run and `doctor`, started from the SSH session itself, never inside a
+/// The plain-session smoke leg (revision 18, §9.3): a `tool` run and
+/// `doctor`, started from the SSH session itself, never inside a
 /// scope the driver entered, so `run` and `doctor` take the step a plain
 /// login takes and move themselves into a delegated scope.
 ///
 /// It prints the session's own cgroup first, which is the evidence that the
 /// session was outside the user manager's delegated subtree, and `smoke
-/// <step> <status>` after each step. The receipts and doctor's report are read
+/// <step> <status>` after each step. The receipt and doctor's report are read
 /// back afterwards. A private data and config directory keeps the leg's state
 /// out of the account's own.
 #[must_use]
@@ -737,10 +737,9 @@ pub fn smoke_command(run_dir: &str) -> String {
         "cd {p} && rm -rf smoke && mkdir -p smoke/ws smoke/data smoke/config && \
          chmod 700 smoke/data smoke/config && \
          echo \"smoke cgroup $(cat /proc/self/cgroup)\" && \
-         for profile in tool none; do \
-         {env} ./target/release/ukai-jail run --profile $profile --workspace $PWD/smoke/ws \
-         --receipt $PWD/smoke/$profile.json -- /usr/bin/true > smoke/$profile.out 2>&1; \
-         echo \"smoke $profile $?\"; done; \
+         {env} ./target/release/ukai-jail run --profile tool --workspace $PWD/smoke/ws \
+         --receipt $PWD/smoke/tool.json -- /usr/bin/true > smoke/tool.out 2>&1; \
+         echo \"smoke tool $?\"; \
          {env} ./target/release/ukai-jail doctor --json > smoke/doctor.json 2> smoke/doctor.err; \
          echo \"smoke doctor $?\""
     )
@@ -751,7 +750,6 @@ pub fn smoke_command(run_dir: &str) -> String {
 pub struct Smoke {
     pub transcript: CommandResult,
     pub tool: Option<String>,
-    pub none: Option<String>,
     pub doctor: Option<String>,
 }
 
@@ -776,7 +774,7 @@ pub fn smoke_problems(smoke: &Smoke) -> Vec<String> {
         )),
         Some(_) => {}
     }
-    for step in ["tool", "none", "doctor"] {
+    for step in ["tool", "doctor"] {
         let prefix = format!("smoke {step} ");
         match lines.iter().find_map(|l| l.strip_prefix(prefix.as_str())) {
             None => p.push(format!(
@@ -786,7 +784,7 @@ pub fn smoke_problems(smoke: &Smoke) -> Vec<String> {
             Some(code) => p.push(format!("the smoke step {step} exited {code}")),
         }
     }
-    for (profile, receipt) in [("tool", &smoke.tool), ("none", &smoke.none)] {
+    for (profile, receipt) in [("tool", &smoke.tool)] {
         let Some(text) = receipt else {
             p.push(format!("the smoke {profile} run left no receipt"));
             continue;
@@ -1861,7 +1859,6 @@ fn run_smoke_leg(opts: &Options, run_dir: &str, evidence_errors: &mut Vec<String
     );
     for (name, body) in [
         ("smoke-tool-receipt.json", &smoke.tool),
-        ("smoke-none-receipt.json", &smoke.none),
         ("smoke-doctor.json", &smoke.doctor),
     ] {
         if let Some(body) = body {
@@ -1974,7 +1971,7 @@ fn ssh(opts: &Options, remote_command: &str) -> CommandResult {
     proc::run("ssh", &ssh_argv(&opts.target, remote_command), None, None)
 }
 
-/// The plain-session smoke leg and its three records. The leg is seconds
+/// The plain-session smoke leg and its two records. The leg is seconds
 /// long, so it runs in one SSH session; a record that cannot be read back is
 /// absent, which `smoke_problems` reports.
 fn run_smoke(opts: &Options, run_dir: &str) -> Smoke {
@@ -1986,7 +1983,6 @@ fn run_smoke(opts: &Options, run_dir: &str) -> Smoke {
     Smoke {
         transcript,
         tool: read("tool.json"),
-        none: read("none.json"),
         doctor: read("doctor.json"),
     }
 }
@@ -3113,7 +3109,6 @@ checks = ["i02_scan"]
     const SMOKE_TRANSCRIPT: &str = "\
 smoke cgroup 0::/user.slice/user-1001.slice/session-6195.scope
 smoke tool 0
-smoke none 0
 smoke doctor 0
 ";
 
@@ -3160,7 +3155,6 @@ smoke doctor 0
                 stderr: String::new(),
             },
             tool: Some(smoke_receipt().to_string()),
-            none: Some(smoke_receipt().to_string()),
             doctor: Some(smoke_doctor().to_string()),
         }
     }
@@ -4246,9 +4240,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
             "it records where the session is: {c}"
         );
         for needle in [
-            "for profile in tool none",
-            "run --profile $profile",
-            "--receipt $PWD/smoke/$profile.json",
+            "run --profile tool",
+            "--receipt $PWD/smoke/tool.json",
             "doctor --json > smoke/doctor.json",
             "UKAI_DATA_DIR=$PWD/smoke/data",
             "chmod 700 smoke/data smoke/config",
@@ -4298,7 +4291,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
                 "exit",
             ),
             (
-                "none",
+                "tool",
                 Box::new(|r: &mut Value| {
                     r["lifetime"]["native"]["details"]["supervisor_scope"]["state"] =
                         "already_delegated".into();
@@ -4306,7 +4299,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
                 "entered",
             ),
             (
-                "none",
+                "tool",
                 Box::new(|r: &mut Value| {
                     r["lifetime"]["native"]["details"]["supervisor_scope"]["state"] =
                         "unavailable".into();
@@ -4322,7 +4315,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
                 "seam",
             ),
             (
-                "none",
+                "tool",
                 Box::new(|r: &mut Value| {
                     r["lifetime"]["native"]["details"]["test_seams"] =
                         serde_json::json!({"UKAI_TEST_X": "1"});
@@ -4348,11 +4341,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
             let mut r = receipt.clone();
             edit(&mut r);
             let mut s = clean_smoke();
-            if profile == "tool" {
-                s.tool = Some(r.to_string());
-            } else {
-                s.none = Some(r.to_string());
-            }
+            s.tool = Some(r.to_string());
             let p = smoke_problems(&s);
             assert!(
                 p.iter().any(|p| p.contains(profile) && p.contains(needle)),
@@ -4368,18 +4357,18 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
                 .any(|p| p.contains("tool") && p.contains("no receipt"))
         );
         let mut s = clean_smoke();
-        s.none = Some("not json".into());
+        s.tool = Some("not json".into());
         assert!(
             smoke_problems(&s)
                 .iter()
-                .any(|p| p.contains("none") && p.contains("unreadable"))
+                .any(|p| p.contains("tool") && p.contains("unreadable"))
         );
         let mut s = clean_smoke();
-        s.transcript.stdout = SMOKE_TRANSCRIPT.replace("smoke none 0", "smoke none 125");
+        s.transcript.stdout = SMOKE_TRANSCRIPT.replace("smoke tool 0", "smoke tool 125");
         assert!(
             smoke_problems(&s)
                 .iter()
-                .any(|p| p.contains("none") && p.contains("125"))
+                .any(|p| p.contains("tool") && p.contains("125"))
         );
         let mut s = clean_smoke();
         s.transcript.stdout = SMOKE_TRANSCRIPT.replace("smoke doctor 0\n", "");

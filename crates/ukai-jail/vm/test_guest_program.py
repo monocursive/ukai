@@ -115,7 +115,7 @@ class FilesystemTests(unittest.TestCase):
         self.manifest.write_text(json.dumps(self.value))
 
     def verify(self, **kwargs):
-        return gp.verify_catalog(filesystem_root=self.root, owner_uid=os.getuid(), owner_gid=os.getgid(), **kwargs)
+        return gp.verify_catalog(filesystem_root=self.root, owner_uid=os.getuid(), owner_gid=self.root.stat().st_gid, **kwargs)
 
     def test_whole_tree_profile_and_jail_verified(self):
         observed = self.verify()

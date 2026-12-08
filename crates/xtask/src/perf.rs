@@ -115,8 +115,8 @@ pub struct RunArgs {
     pub warmup: u32,
     #[arg(long, value_enum, value_delimiter = ',', default_values_t = [Session::Plain, Session::Scope])]
     pub sessions: Vec<Session>,
-    /// `tool` is the budget profile; `agent` and `none` are informational.
-    #[arg(long, value_enum, value_delimiter = ',', default_values_t = [Profile::Tool, Profile::Agent, Profile::None])]
+    /// `tool` is the budget profile; `agent` is informational (`none` was removed in 0.2.0).
+    #[arg(long, value_enum, value_delimiter = ',', default_values_t = [Profile::Tool, Profile::Agent])]
     pub profiles: Vec<Profile>,
     #[arg(long, value_enum, value_delimiter = ',', default_values_t = [Workload::Noop, Workload::SpawnTree, Workload::Fileops])]
     pub workloads: Vec<Workload>,
@@ -192,8 +192,6 @@ pub enum Profile {
     Tool,
     #[serde(rename = "agent")]
     Agent,
-    #[serde(rename = "none")]
-    None,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -248,7 +246,6 @@ impl Profile {
         match self {
             Profile::Tool => "tool",
             Profile::Agent => "agent",
-            Profile::None => "none",
         }
     }
 }
@@ -303,7 +300,6 @@ impl TryFrom<String> for Arm {
         let profile = match p {
             "tool" => Profile::Tool,
             "agent" => Profile::Agent,
-            "none" => Profile::None,
             _ => return Err(format!("`{p}` is not a measured profile")),
         };
         let observe = match o {
@@ -2318,7 +2314,7 @@ fn write_comparisons(md: &mut String, summary: &Summary) {
     );
     comparison_table(md, summary, None, CompareKind::OnVsOff, false);
     let _ = writeln!(md, "## Informational profiles\n");
-    for profile in [Profile::Agent, Profile::None] {
+    for profile in [Profile::Agent] {
         for kind in [CompareKind::OffVsDirect, CompareKind::OnVsDirect] {
             let _ = writeln!(
                 md,
@@ -4508,10 +4504,11 @@ not json
         assert!(line.contains("\"session\":\"plain\""), "{line}");
         let back: LaunchRecord = serde_json::from_str(&line).unwrap();
         assert_eq!(back, r);
-        for name in ["direct", "tool/off", "agent/on", "none/off"] {
+        for name in ["direct", "tool/off", "tool/on", "agent/off", "agent/on"] {
             let arm = Arm::try_from(name.to_owned()).unwrap();
             assert_eq!(arm.name(), name);
         }
+        assert!(Arm::try_from("none/off".to_owned()).is_err());
         assert!(Arm::try_from("build/on".to_owned()).is_err());
         assert!(Arm::try_from("tool/maybe".to_owned()).is_err());
     }
@@ -4561,7 +4558,7 @@ not json
             launches: 7,
             warmup: 2,
             sessions: vec![Session::Plain, Session::Scope],
-            profiles: vec![Profile::Tool, Profile::None],
+            profiles: vec![Profile::Tool, Profile::Agent],
             workloads: vec![Workload::Fileops],
             fileops_rounds: 123,
             spawn_count: 45,
@@ -4641,10 +4638,7 @@ not json
         assert_eq!(t.args.launches, 30);
         assert_eq!(t.args.warmup, 1);
         assert_eq!(t.args.sessions, vec![Session::Plain, Session::Scope]);
-        assert_eq!(
-            t.args.profiles,
-            vec![Profile::Tool, Profile::Agent, Profile::None]
-        );
+        assert_eq!(t.args.profiles, vec![Profile::Tool, Profile::Agent]);
         assert_eq!(
             t.args.workloads,
             vec![Workload::Noop, Workload::SpawnTree, Workload::Fileops]
@@ -4654,12 +4648,12 @@ not json
             "x",
             "--allow-loaded",
             "--profiles",
-            "none,tool",
+            "agent,tool",
             "--workloads",
             "noop",
         ])
         .unwrap();
-        assert_eq!(t.args.profiles, vec![Profile::None, Profile::Tool]);
+        assert_eq!(t.args.profiles, vec![Profile::Agent, Profile::Tool]);
         assert_eq!(t.args.workloads, vec![Workload::Noop]);
     }
 
@@ -4692,7 +4686,7 @@ not json
         /// keeps one predecessor; the same seed gives the same order.
         #[test]
         fn a_seeded_order_varies_each_arms_predecessor() {
-            let arm_list = arms(&[Profile::Tool, Profile::Agent, Profile::None]);
+            let arm_list = arms(&[Profile::Tool, Profile::Agent]);
             let sequence = |seed: u64| {
                 let mut seq: Vec<(Arm, bool)> = Vec::new();
                 for round in 0..31 {

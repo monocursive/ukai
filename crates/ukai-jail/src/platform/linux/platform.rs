@@ -103,6 +103,71 @@ impl LinuxPlatform {
     }
 }
 
+/// Private bubblewrap helper bundled by the Debian/Ubuntu `.deb` package
+/// alongside its scoped `/etc/apparmor.d/ukai-bwrap` profile.
+pub const PACKAGED_BWRAP: &str = "/usr/libexec/ukai/bwrap";
+
+fn executable_regular_file(candidate: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(candidate).ok()?;
+    let meta = std::fs::metadata(&canonical).ok()?;
+    let c_path = std::ffi::CString::new(canonical.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `c_path` is a live NUL-terminated string; access reads it.
+    let executable = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0;
+    (meta.is_file() && executable).then_some(canonical)
+}
+
+fn packaged_bwrap_candidate(candidate: &Path, require_root: bool) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+    let canonical = executable_regular_file(candidate)?;
+    let meta = std::fs::metadata(&canonical).ok()?;
+    if require_root && meta.uid() != 0 {
+        return None;
+    }
+    if meta.mode() & 0o022 != 0 {
+        return None;
+    }
+    Some(canonical)
+}
+
+/// Resolve `bwrap` from `PATH`, optionally preferring a packaged helper
+/// (such as `/usr/libexec/ukai/bwrap`) when scanning `system_bin` (`/usr/bin`).
+fn resolve_bwrap_in(
+    path: Option<&std::ffi::OsStr>,
+    system_bin: Option<&Path>,
+    packaged: Option<(&Path, bool)>,
+) -> Result<PathBuf, String> {
+    let Some(path) = path else {
+        return Err("PATH is unset, so no bubblewrap is provisioned for this process".to_owned());
+    };
+    let canonical_system_bin = system_bin.and_then(|dir| std::fs::canonicalize(dir).ok());
+    let mut skipped = Vec::new();
+    for dir in std::env::split_paths(path) {
+        if dir.as_os_str().is_empty() || !dir.is_absolute() {
+            skipped.push(format!("{:?}", dir.display().to_string()));
+            continue;
+        }
+        if let (Some(sys_bin), Some((pkg_path, require_root))) = (&canonical_system_bin, packaged)
+            && std::fs::canonicalize(&dir)
+                .ok()
+                .is_some_and(|canon_dir| canon_dir == *sys_bin)
+            && let Some(canonical) = packaged_bwrap_candidate(pkg_path, require_root)
+        {
+            return Ok(canonical);
+        }
+        if let Some(canonical) = executable_regular_file(&dir.join("bwrap")) {
+            return Ok(canonical);
+        }
+    }
+    let mut reason = "no executable `bwrap` in any absolute PATH entry".to_owned();
+    if !skipped.is_empty() {
+        reason.push_str(&format!(
+            " (empty or relative entries are never searched: {})",
+            skipped.join(", ")
+        ));
+    }
+    Err(reason)
+}
+
 // Bubblewrap, resolved once (review F1, F2)
 /// The backend, resolved from a `PATH` value.
 ///
@@ -119,49 +184,30 @@ impl LinuxPlatform {
 /// # Errors
 /// Why no backend was found, for the `bwrap_present` evidence.
 pub fn resolve_bwrap(path: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
-    let Some(path) = path else {
-        return Err("PATH is unset, so no bubblewrap is provisioned for this process".to_owned());
-    };
-    let mut skipped = Vec::new();
-    for dir in std::env::split_paths(path) {
-        if dir.as_os_str().is_empty() || !dir.is_absolute() {
-            skipped.push(format!("{:?}", dir.display().to_string()));
-            continue;
-        }
-        let Ok(canonical) = std::fs::canonicalize(dir.join("bwrap")) else {
-            continue;
-        };
-        let Ok(meta) = std::fs::metadata(&canonical) else {
-            continue;
-        };
-        let Ok(c_path) = std::ffi::CString::new(canonical.as_os_str().as_bytes()) else {
-            continue;
-        };
-        // SAFETY: `c_path` is a live NUL-terminated string; access reads it.
-        let executable = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0;
-        if meta.is_file() && executable {
-            return Ok(canonical);
-        }
-    }
-    let mut reason = "no executable `bwrap` in any absolute PATH entry".to_owned();
-    if !skipped.is_empty() {
-        reason.push_str(&format!(
-            " (empty or relative entries are never searched: {})",
-            skipped.join(", ")
-        ));
-    }
-    Err(reason)
+    resolve_bwrap_in(path, None, None)
 }
 
 /// [`resolve_bwrap`] of this process's `PATH`, computed once: every probe,
 /// every run and `doctor`'s record use this one path.
+///
+/// When `PATH` reaches `/usr/bin`, a root-owned non-group/world-writable
+/// `.deb`-bundled helper at [`PACKAGED_BWRAP`] (`/usr/libexec/ukai/bwrap`) is
+/// preferred over `/usr/bin/bwrap` so the scoped `/etc/apparmor.d/ukai-bwrap`
+/// profile applies automatically on Ubuntu 24.04/26.04 while still honoring
+/// any operator-provisioned `bwrap` earlier on `PATH` (e.g., `/usr/local/bin`).
 ///
 /// # Errors
 /// Why no backend was found.
 pub fn resolved_bwrap() -> Result<&'static Path, &'static str> {
     static RESOLVED: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     RESOLVED
-        .get_or_init(|| resolve_bwrap(std::env::var_os("PATH").as_deref()))
+        .get_or_init(|| {
+            resolve_bwrap_in(
+                std::env::var_os("PATH").as_deref(),
+                Some(Path::new("/usr/bin")),
+                Some((Path::new(PACKAGED_BWRAP), true)),
+            )
+        })
         .as_deref()
         .map_err(String::as_str)
 }
@@ -402,6 +448,78 @@ pub(super) mod tests {
             super::resolve_bwrap(None)
                 .unwrap_err()
                 .contains("PATH is unset")
+        );
+    }
+
+    #[test]
+    fn packaged_bwrap_applies_at_system_bin_without_overriding_earlier_path_entries() {
+        use std::ffi::OsStr;
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let local_bin = root.join("local-bin");
+        let sys_bin = root.join("sys-bin");
+        let empty_bin = root.join("empty-bin");
+        let libexec = root.join("libexec");
+        for d in [&local_bin, &sys_bin, &empty_bin, &libexec] {
+            std::fs::create_dir(d).unwrap();
+        }
+        let sys_bwrap = sys_bin.join("bwrap");
+        let local_bwrap = local_bin.join("bwrap");
+        let pkg_bwrap = libexec.join("bwrap");
+        executable(&sys_bwrap);
+        executable(&local_bwrap);
+        executable(&pkg_bwrap);
+
+        // An operator-provisioned bwrap ahead of system_bin wins over packaged helper.
+        let path_local_first = format!("{}:{}", local_bin.display(), sys_bin.display());
+        assert_eq!(
+            super::resolve_bwrap_in(
+                Some(OsStr::new(&path_local_first)),
+                Some(&sys_bin),
+                Some((&pkg_bwrap, false)),
+            )
+            .unwrap(),
+            local_bwrap
+        );
+
+        // When scanning reaches system_bin, the packaged helper wins over sys_bin/bwrap.
+        let path_sys = format!("{}:{}", empty_bin.display(), sys_bin.display());
+        assert_eq!(
+            super::resolve_bwrap_in(
+                Some(OsStr::new(&path_sys)),
+                Some(&sys_bin),
+                Some((&pkg_bwrap, false)),
+            )
+            .unwrap(),
+            pkg_bwrap
+        );
+
+        // When PATH does not contain system_bin (or is unset), packaged helper is never used.
+        assert!(
+            super::resolve_bwrap_in(
+                Some(OsStr::new(empty_bin.to_str().unwrap())),
+                Some(&sys_bin),
+                Some((&pkg_bwrap, false)),
+            )
+            .is_err()
+        );
+        assert!(
+            super::resolve_bwrap_in(None, Some(&sys_bin), Some((&pkg_bwrap, false)))
+                .unwrap_err()
+                .contains("PATH is unset")
+        );
+
+        // A group- or world-writable packaged helper is ignored in favor of sys_bin/bwrap.
+        std::fs::set_permissions(&pkg_bwrap, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert_eq!(
+            super::resolve_bwrap_in(
+                Some(OsStr::new(&path_sys)),
+                Some(&sys_bin),
+                Some((&pkg_bwrap, false)),
+            )
+            .unwrap(),
+            sys_bwrap
         );
     }
 

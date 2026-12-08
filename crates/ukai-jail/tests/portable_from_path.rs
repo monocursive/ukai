@@ -554,6 +554,8 @@ fn managed_native_gate_preserves_policy_argv_and_program_bound_credentials() {
             "--from-path",
             "--state",
             "attempt",
+            "--terminal",
+            "detach",
             "--",
             "probe",
         ],

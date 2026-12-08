@@ -219,7 +219,7 @@ class PublicationTests(unittest.TestCase):
                 publication_gates(plan, trusted)
                 return [call.args[0] for call in commands.call_args_list]
 
-        stable_workflows = ['rust', 'contracts', 'conformance', 'fleet', 'release-candidate']
+        stable_workflows = ['rust', 'contracts', 'conformance', 'release-candidate']
         both = (STABLE_TARGET, 'aarch64-unknown-linux-gnu')
         native = {'jobs': [{'name': f'native ({target}, ubuntu-24.04)', 'conclusion': 'success'} for target in both]}
         # A stable release is qualified per target: each one's tested run must

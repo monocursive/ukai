@@ -625,10 +625,57 @@ When reading the receipt, start with these fields:
 | `lifetime` | Whether the tree is empty and whether its integrity was verified. |
 | `coverage` and `errors` | Which operation classes were observed and where evidence is missing. |
 
-Observation is on by default and covers a defined set of operations. It does
-not record every read or every action. Strict evidence is also the default:
-loss of required evidence stops the run. A zero event count only means no
-observed events when that class had active coverage.
+Default runs use boundary-native chokepoint telemetry (proxy network allow/deny,
+vault substitution accounting, cgroup limits, verified process-tree death, and
+race-free exec confirmation) with near-zero overhead. Pass `--trace` (or
+`--observe on`) to attach the `ptrace` closed-set observer (`exec`, `fs.write`,
+`fs.deny`, direct `net.connect`). Strict evidence is the default: loss of
+required evidence stops the run. A zero event count only means no observed
+events when that class had active coverage.
+
+## Isolate edits, pin toolchains, and configure a project
+
+### Copy-on-Write workspace isolation (`--isolate`)
+
+For autonomous agent runs or untrusted scripts, pass `--isolate` to mount the
+host checkout read-only beneath a private `overlayfs` upper layer (works on
+Linux and the macOS warm microVM):
+
+```sh
+ukai run --launch claude --from-path --isolate -- -p "fix the failing test"
+ukai diff --stat       # inspect modified files and overlay patch
+ukai apply             # merge safe changes into the host workspace
+# or: ukai discard     # drop the isolated overlay
+```
+
+Protected `.git/**` and `.ukai/**` paths are never auto-applied. Sensitive build
+or CI files (such as `.github/workflows/**`, `Cargo.toml`, `package.json`,
+`Makefile`) are flagged and require `--allow-sensitive` on `ukai apply`.
+
+### Pinned host toolchains and package registries
+
+Use `--toolchain` (`rust`, `python`, `node`, `go`) to expose read-only
+`O_PATH`-pinned host language toolchains with isolated scratch caches, and
+opt-in TLS-only `--registry` (`crates`, `pypi`, `npm`, `go`, `agent` profile
+only) for package registries:
+
+```sh
+ukai run --profile tool --toolchain rust --limit wall=60s -- cargo test
+ukai run --launch claude --from-path --toolchain node --registry npm -- -p "update deps"
+```
+
+### Project setup (`init` and `allow`)
+
+Run `ukai init` in a repository to detect toolchains and draft a commented
+`ukai.toml`. A repository's `ukai.toml` can only narrow permissions on its own;
+optional `[requests]` entries stay ignored until you approve their exact
+SHA-256 digest:
+
+```sh
+ukai init
+ukai allow project           # approve this repo's ukai.toml [requests] digest
+ukai allow host api.example.com
+```
 
 ## Learn missing permissions
 
