@@ -243,6 +243,7 @@ fn r1_protected_segments_are_read_only_and_the_workspace_is_writable() {
         return;
     }
     let c = case();
+    common::enable_existing_and_root(&c.jail.config_dir());
     let workspace = c.workspace.clone();
     std::fs::create_dir_all(workspace.join("deep/nested/.git")).unwrap();
     std::fs::write(workspace.join("deep/nested/.git/HEAD"), b"ref: x\n").unwrap();
@@ -1710,6 +1711,7 @@ fn r6_audit_mapping_matches_the_spec_table() {
 
     let run = c
         .jail
+        .args(["--observe", "on"])
         .target([c.fixture.to_str().unwrap(), "script", ops.to_str().unwrap()])
         .run()
         .expect("run");
@@ -2325,6 +2327,7 @@ fn r2_observe_off_keeps_an_ambiguous_exit_unknown() {
     let c = case();
     let run = c
         .jail
+        .args(["--observe", "on"])
         .target([c.fixture.to_str().unwrap(), "raise", "TERM"])
         .run()
         .expect("run");
@@ -2570,6 +2573,7 @@ fn r6_path_reporting_by_class() {
     .unwrap();
     let run = c
         .jail
+        .args(["--observe", "on"])
         .target([c.fixture.to_str().unwrap(), "script", ops.to_str().unwrap()])
         .run()
         .expect("run");
@@ -2633,6 +2637,7 @@ fn r6_a_denied_connect_counts_under_fs_deny_only() {
     .unwrap();
     let run = c
         .jail
+        .args(["--observe", "on"])
         .target([c.fixture.to_str().unwrap(), "script", ops.to_str().unwrap()])
         .run()
         .expect("run");
@@ -2706,6 +2711,7 @@ fn r6_a_foreign_dirfd_is_not_resolved_against_a_cwd() {
     .unwrap();
     let run = c
         .jail
+        .args(["--observe", "on"])
         .target([c.fixture.to_str().unwrap(), "script", ops.to_str().unwrap()])
         .run()
         .expect("run");

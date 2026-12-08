@@ -27,7 +27,8 @@ pub(super) fn assert_minimized(event: &Value) {
 #[test]
 fn real_redaction_preserves_capture_bytes_and_replay_and_verifies_offline() {
     let Some(jail) = live_jail() else { return };
-    for profile in ["tool", "none"] {
+    let profile = "tool";
+    {
         let mut fixture = Fixture::new(&jail);
         let mut command = fixture.command_with_profile("redaction", true, profile);
         command.args(["--redact", "paths", "--redact", "destinations",

@@ -661,7 +661,8 @@ fn l01_operator_int_term_and_hup_each_end_a_contained_tree() {
         for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
             let name = signal_name(signal);
             let (jail, _) = case(profile);
-            let mut attempt = Attempt::start(jail.target(tree("plain")), false);
+            let mut attempt =
+                Attempt::start(jail.args(["--observe", "on"]).target(tree("plain")), false);
             attempt.await_kind("exec_confirmed");
             let tree = started_tree(&attempt.receipt());
             assert_real_supervisor_catches(&attempt, signal);
@@ -1110,7 +1111,8 @@ fn l01_a_fork_burst_is_fully_reaped() {
     }
     let (jail, _) = case("tool");
     let attempt = Attempt::start(
-        jail.target([PYTHON, "-c", BURST, &BURST_SIZE.to_string()]),
+        jail.args(["--observe", "on"])
+            .target([PYTHON, "-c", BURST, &BURST_SIZE.to_string()]),
         false,
     );
     let (run, _) = attempt.finish();
@@ -1298,7 +1300,8 @@ fn l02_killing_the_backend_of_a_real_run_ends_the_tree_and_the_receipt_says_how(
 fn l02_kill_link(link: &str) {
     for profile in ["agent", "build"] {
         let (jail, _) = case(profile);
-        let mut attempt = Attempt::start(jail.target(tree("plain")), false);
+        let mut attempt =
+            Attempt::start(jail.args(["--observe", "on"]).target(tree("plain")), false);
         attempt.await_kind("exec_confirmed");
         let receipt = attempt.receipt();
         let tree = started_tree(&receipt);

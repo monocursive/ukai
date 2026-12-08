@@ -214,6 +214,7 @@ fn f02_mount_replacement_of_a_protected_git_is_denied() {
         return;
     }
     let c = case("tool");
+    common::enable_existing_and_root(&c.jail.config_dir());
     let git = c.workspace.join("deep/nested/.git");
     private_dir(&git);
     fixture_file(&git.join("HEAD"), b"ref: refs/heads/main\n");
@@ -289,6 +290,7 @@ fn f03_a_new_deep_protected_segment_is_outside_existing_and_root_coverage() {
         return;
     }
     let c = case("tool");
+    common::enable_existing_and_root(&c.jail.config_dir());
     // Present at scan time, ordinary, no protected segment inside it.
     private_dir(&c.workspace.join("proj/sub"));
 
@@ -340,6 +342,7 @@ fn f04_a_workspace_deeper_than_the_scan_limit_refuses_without_claiming_coverage(
         return;
     }
     let c = case("tool");
+    common::enable_existing_and_root(&c.jail.config_dir());
     // 130 nested directories: past the depth-128 bound of the protected scan.
     let mut deep = c.workspace.join("deep");
     for _ in 0..130 {
@@ -591,6 +594,7 @@ fn k07_new_nested_protected_directory_after_scan_refuses_before_spawn() {
         return;
     }
     let c = case("tool");
+    common::enable_existing_and_root(&c.jail.config_dir());
     let nested = c.workspace.join("nested");
     private_dir(&nested);
     let inode = std::fs::metadata(&nested).unwrap().ino();
@@ -1442,7 +1446,14 @@ fn r03_a_wall_fires_on_time_under_a_saturated_trace() {
     let run = c
         .jail
         .trace_consumer(TraceConsumer::Never)
-        .args(["--evidence", "best-effort", "--limit", "wall=2s"])
+        .args([
+            "--observe",
+            "on",
+            "--evidence",
+            "best-effort",
+            "--limit",
+            "wall=2s",
+        ])
         .timeout(Duration::from_secs(90))
         .target(argv)
         .run()
@@ -1509,7 +1520,14 @@ fn r03_a_wall_expires_before_the_saturation_loss_is_declared() {
     let run = c
         .jail
         .trace_consumer(TraceConsumer::Never)
-        .args(["--evidence", "strict", "--limit", "wall=500ms"])
+        .args([
+            "--observe",
+            "on",
+            "--evidence",
+            "strict",
+            "--limit",
+            "wall=500ms",
+        ])
         .timeout(Duration::from_secs(90))
         .target(argv)
         .run()

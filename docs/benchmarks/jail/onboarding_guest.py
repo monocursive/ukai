@@ -24,8 +24,7 @@ if not __debug__:
     raise SystemExit('onboarding_guest.py must not run with python -O: its assert statements are its checks')
 
 
-PROFILES = ['codex', 'claude', 'opencode', 'cursor', 'aider', 'goose', 'gemini',
-            'amp', 'cline', 'copilot', 'kilo', 'auggie', 'droid', 'pi']
+PROFILES = ['claude', 'codex', 'opencode', 'gemini']
 OPENCODE_ARTIFACTS = {
     'x86_64-unknown-linux-gnu': ('opencode-linux-x64-baseline.tar.gz',
                                  '763af386ef88a8cab18df00fcf055690e5a55e31a7088beabe02307142a6adce'),
@@ -441,7 +440,7 @@ def main():
         (workspace / 'task.txt').write_text('hello\n')
         if args.only != 'learning':
             vendor('opencode', [binary, 'run', '--launch', launch, '--workspace', workspace,
-                             '--ro', agent_dir, '--limit', 'wall=300s', '--', agent, 'run',
+                             '--observe', 'on', '--ro', agent_dir, '--limit', 'wall=300s', '--', agent, 'run',
                              '--print-logs', '--log-level', 'DEBUG', '--model', args.model,
                              'Use your glob tool to find task.txt, read it, then create greeting.txt '
                              'with exactly the same contents. Do not use the network yourself.'], [workspace / 'greeting.txt'])

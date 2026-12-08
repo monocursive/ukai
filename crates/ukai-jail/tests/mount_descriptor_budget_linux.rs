@@ -32,6 +32,7 @@ fn nine_hundred_protected_segments_fit_a_1024_soft_descriptor_limit() {
         return;
     }
     let jail = Jail::new().unwrap();
+    common::enable_existing_and_root(&jail.config_dir());
     let workspace = jail.root().join("workspace");
     for index in 0..900 {
         private_dir(&workspace.join(format!("r{index}/.git")));
@@ -71,6 +72,7 @@ fn past_the_mount_bound_the_refusal_comes_before_any_pin() {
         return;
     }
     let jail = Jail::new().unwrap();
+    common::enable_existing_and_root(&jail.config_dir());
     let workspace = jail.root().join("workspace");
     for index in 0..1100 {
         private_dir(&workspace.join(format!("r{index}/.git")));

@@ -16,6 +16,7 @@
 //! Every process these tests trace is one they start; nothing on the host is
 //! inspected or changed.
 
+#[cfg(target_arch = "aarch64")]
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;

@@ -32,6 +32,7 @@ fn a_refusal_after_the_placeholders_were_made_removes_them() {
         return;
     }
     let jail = Jail::new().unwrap();
+    common::enable_existing_and_root(&jail.config_dir());
     let workspace = jail.root().join("workspace");
     let nested = workspace.join("nested");
     private_dir(&nested);
@@ -91,6 +92,7 @@ fn a_workspace_past_the_receipt_mount_bound_is_refused_as_configuration() {
         return;
     }
     let jail = Jail::new().unwrap();
+    common::enable_existing_and_root(&jail.config_dir());
     let workspace = jail.root().join("workspace");
     for index in 0..1100 {
         private_dir(&workspace.join(format!("r{index}/.git")));

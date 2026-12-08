@@ -713,6 +713,8 @@ impl Fixture {
             .arg("run")
             .arg("--profile")
             .arg(profile)
+            .arg("--observe")
+            .arg("on")
             .arg("--evidence")
             .arg(evidence)
             .arg("--workspace")

@@ -45,7 +45,8 @@ fn real_launch_bundles_verify_offline_with_selected_truncated_captures() {
     let Some(jail) = live_jail() else {
         return;
     };
-    for profile in ["tool", "none"] {
+    let profile = "tool";
+    {
         let mut fixture = Fixture::new(&jail);
         let mut command = fixture.command_with_profile("portable-launch", true, profile);
         command.args([
@@ -133,7 +134,8 @@ fn real_signed_bundles_keep_protection_and_verify_after_private_key_and_store_re
     let Some(jail) = live_jail() else {
         return;
     };
-    for profile in ["tool", "none"] {
+    let profile = "tool";
+    {
         let mut fixture = Fixture::new(&jail);
         let keys = fixture._temp.path().join("signer");
         let public = ukai_ledger::bundle::keygen(&keys).unwrap();
@@ -607,24 +609,21 @@ fn contained_child_cannot_read_or_mutate_the_ledger_or_connect_to_its_writer() {
 }
 
 #[test]
-fn explicit_none_profile_remains_unprotected_after_real_launch_and_verification() {
+fn explicit_none_profile_is_refused_without_executing_target() {
     let Some(jail) = live_jail() else {
         return;
     };
     let fixture = Fixture::new(&jail);
     let mut command = fixture.command_with_profile("explicit-none", true, "none");
     command.args(["--", "/bin/sh", "-c", "printf plain > plain-executed"]);
-    let (output, run) = fixture.run(&mut command);
-    assert!(output.status.success(), "{run:?}");
-    assert_eq!(run.state, "settled");
-    assert_eq!(run.child_protection, "unprotected");
-    assert_eq!(
-        fs::read(fixture.workspace.join("plain-executed")).unwrap(),
-        b"plain"
+    let output = Process::spawn(&mut command, true).finish(COMMAND_LIMIT);
+    assert!(!output.status.success(), "none profile must be refused");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("removed in 0.2.0"),
+        "expected 0.2.0 removal diagnostic, got: {stderr}"
     );
-    let verify = fixture.client().verify(Some(&run.run_id)).unwrap();
-    assert!(verify[0].local_consistency);
-    assert_eq!(verify[0].child_protection, "unprotected");
+    assert!(!fixture.workspace.join("plain-executed").exists());
 }
 
 #[test]
@@ -845,7 +844,8 @@ fn best_effort_writer_restart_reconciles_bounded_overflow_without_reexecution() 
     let Some(jail) = live_jail() else {
         return;
     };
-    for profile in ["tool", "none"] {
+    let profile = "tool";
+    {
         let mut fixture = Fixture::new(&jail);
         let mut command = fixture.command_with_profile("pending-live", true, profile);
         command.args(["--evidence", "best-effort", "--redact", "paths", "--redact", "destinations", "--capture", "stdout", "--", "/bin/sh", "-c",
@@ -940,7 +940,7 @@ fn best_effort_writer_restart_reconciles_bounded_overflow_without_reexecution() 
             println!(
                 "pending-restart/{profile}: interrupted frame retained, unknown, tree empty, no reexecution"
             );
-            continue;
+            return;
         }
         wait_pending(&fixture, &run, |s| s["active"] == false);
         fs::write(fixture.workspace.join("release"), b"").unwrap();
@@ -1115,7 +1115,7 @@ fn best_effort_local_exit_file_limit_never_fabricates_settlement() {
         return;
     };
     let mut fixture = Fixture::new(&jail);
-    let mut command = fixture.command_with_profile("pending-exit-disk-limit", true, "none");
+    let mut command = fixture.command_with_profile("pending-exit-disk-limit", true, "tool");
     command.args([
         "--evidence",
         "best-effort",
@@ -1727,7 +1727,7 @@ fn operator_intents_and_live_tail_preserve_real_jail_ownership_and_source_bytes(
 }
 
 #[test]
-fn real_run_diff_keeps_none_unprotected_and_separates_unobserved_coverage() {
+fn real_run_diff_keeps_protection_and_separates_unobserved_coverage() {
     let Some(jail) = live_jail() else {
         return;
     };
@@ -1744,9 +1744,9 @@ fn real_run_diff_keeps_none_unprotected_and_separates_unobserved_coverage() {
         fs::read(fixture.workspace.join("comparison-proof")).unwrap(),
         b"protected"
     );
-    let mut unprotected = fixture.command_with_profile("diff-none", true, "none");
-    unprotected.args(["--", "/bin/true"]);
-    let (output, right) = fixture.run(&mut unprotected);
+    let mut baseline = fixture.command_with_profile("diff-baseline", true, "tool");
+    baseline.args(["--", "/bin/true"]);
+    let (output, right) = fixture.run(&mut baseline);
     assert!(
         output.status.success(),
         "{}",
@@ -1773,7 +1773,7 @@ fn real_run_diff_keeps_none_unprotected_and_separates_unobserved_coverage() {
         right.chain.head_seq
     );
     assert_eq!(report["left"]["child_protection"], "enforced");
-    assert_eq!(report["right"]["child_protection"], "unprotected");
+    assert_eq!(report["right"]["child_protection"], "enforced");
     assert_eq!(report["classes"]["proxy.net"]["status"], "incomparable");
     assert_eq!(report["classes"]["exec"]["status"], "comparable");
     assert!(
@@ -1834,15 +1834,13 @@ fn real_launch_labels_drive_filtered_discovery_without_changing_replay_identity(
         fs::read(fixture.workspace.join("discovery-executions")).unwrap(),
         b"x"
     );
-    let mut other = fixture.command_with_profile("discovery-other", true, "none");
-    // An uncontained child could alter this UID's trusted launch profile, so
-    // give the explicit none run its own empty configuration root.
-    let empty_config = fixture._temp.path().join("none-config");
+    let mut other = fixture.command_with_profile("discovery-other", true, "tool");
+    let empty_config = fixture._temp.path().join("other-config");
     fs::create_dir(&empty_config).unwrap();
     fs::set_permissions(&empty_config, fs::Permissions::from_mode(0o700)).unwrap();
     other.env("UKAI_CONFIG_DIR", &empty_config);
     other.args(["--tag", "green", "--", "/bin/true"]);
-    let (output, unprotected) = fixture.run(&mut other);
+    let (output, other_run) = fixture.run(&mut other);
     assert!(output.status.success());
     let mut command = Command::new(env!("CARGO_BIN_EXE_ukai-ledger"));
     command.arg("--data-dir").arg(&fixture.data).args([
@@ -1887,8 +1885,8 @@ fn real_launch_labels_drive_filtered_discovery_without_changing_replay_identity(
         })
         .unwrap();
     assert_eq!(catalog.matched_runs, 1);
-    assert_eq!(catalog.runs[0].run_id, unprotected.run_id);
-    assert_eq!(catalog.runs[0].child_protection, "unprotected");
+    assert_eq!(catalog.runs[0].run_id, other_run.run_id);
+    assert_eq!(catalog.runs[0].child_protection, "enforced");
     assert!(catalog.runs[0].launch.is_none());
     assert!(
         fixture

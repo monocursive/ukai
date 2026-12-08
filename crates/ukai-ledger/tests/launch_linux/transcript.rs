@@ -29,7 +29,8 @@ fn real_transcript_is_opt_in_bounded_and_escapes_binary_and_terminal_controls() 
     let Some(jail) = live_jail() else {
         return;
     };
-    for profile in ["tool", "none"] {
+    let profile = "tool";
+    {
         let fixture = Fixture::new(&jail);
         let mut command = fixture.command_with_profile("transcript", true, profile);
         command.args([

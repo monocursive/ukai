@@ -261,7 +261,7 @@ fn s03_a_landlock_and_seccomp_inner_sandbox_starts_and_restricts_its_child() {
     argv.push(c.fixture.clone().into_os_string());
     argv.push(OsString::from("script"));
     argv.push(ops_path.into_os_string());
-    let run = c.jail.target(argv).run().unwrap();
+    let run = c.jail.args(["--observe", "on"]).target(argv).run().unwrap();
     assert_eq!(
         run.code(),
         Some(0),
@@ -522,6 +522,7 @@ print(json.dumps(out))
     );
     let run = c
         .jail
+        .args(["--observe", "on"])
         .target(["/bin/sh", "-c", shell.as_str()])
         .run()
         .unwrap();
@@ -669,6 +670,7 @@ fn n02_allowed_and_denied_requests_through_the_bridge_yield_one_proxy_result_eac
     let argv = c.script("n02", &steps);
     let run = c
         .jail
+        .args(["--observe", "on"])
         .arg("--allow-host")
         .arg(format!("127.0.0.1:{o}"))
         .target(argv)
@@ -1749,6 +1751,7 @@ fn n05_host_peers_existing_late_aliased_and_in_every_grant_are_unreachable() {
     let argv = c.script("n05-host", &Value::Array(steps.clone()));
     let mut spawned = c
         .jail
+        .args(["--observe", "on"])
         .args(["--launch", "n05state"])
         .args(["--rw", extra_rw.to_str().unwrap()])
         .args(["--ro", extra_ro.to_str().unwrap()])
@@ -1923,6 +1926,7 @@ print(json.dumps({"abstract": a.recv(1).decode()}))
     );
     let run = c
         .jail
+        .args(["--observe", "on"])
         .target(["/bin/sh", "-c", shell.as_str()])
         .run()
         .unwrap();
@@ -2066,6 +2070,7 @@ fn n05_a_proxy_replaced_before_the_first_connect_is_never_reached() {
     let argv = c.script("n05-replace-before", &steps);
     let mut spawned = c
         .jail
+        .args(["--observe", "on"])
         .arg("--allow-host")
         .arg(format!("127.0.0.1:{o}"))
         .gate()
@@ -2460,7 +2465,14 @@ fn x06_no_notification_sockdiag_proxy_or_bridge_descriptor_reaches_the_target() 
     let c = case("agent");
     let steps = serde_json::json!([["fds"], ["status"], ["env"]]);
     let argv = c.script("x06", &steps);
-    let mut spawned = c.jail.gate().receipt().target(argv).spawn().unwrap();
+    let mut spawned = c
+        .jail
+        .args(["--observe", "on"])
+        .gate()
+        .receipt()
+        .target(argv)
+        .spawn()
+        .unwrap();
     let (message, receipt) = prepared(&mut spawned);
     let native = details(&receipt);
     let launcher = native["launcher_pid"].as_i64().unwrap();
@@ -2779,6 +2791,7 @@ print(json.dumps({{"bridge": b}}))
         let c = case("agent");
         let run = c
             .jail
+            .args(["--observe", "on"])
             .arg("--allow-host")
             .arg(format!("127.0.0.1:{o}"))
             .target(py(&script, &[&o.to_string()]))
@@ -3076,7 +3089,12 @@ fn review_settlement_itself_produces_no_helper_note() {
         libc::SYS_nanosleep
     );
     let c = case("agent");
-    let run = c.jail.target(["/bin/sh", "-c", &asleep]).run().unwrap();
+    let run = c
+        .jail
+        .args(["--observe", "on"])
+        .target(["/bin/sh", "-c", &asleep])
+        .run()
+        .unwrap();
     assert_eq!(run.code(), Some(0), "stderr: {}", run.stderr_text());
     let receipt = common::settled(&run);
     assert_eq!(
@@ -3088,7 +3106,7 @@ fn review_settlement_itself_produces_no_helper_note() {
     let c = case("agent");
     let run = c
         .jail
-        .args(["--limit", "wall=1s"])
+        .args(["--observe", "on", "--limit", "wall=1s"])
         .target(["/usr/bin/sleep", "30"])
         .run()
         .unwrap();
@@ -3137,7 +3155,7 @@ print(json.dumps({"finished": True, "connects": sum(counts)}))
         let run = c
             .jail
             .env("UKAI_JAIL_TEST_MEDIATION_QUEUE", "1")
-            .args(["--evidence", evidence])
+            .args(["--observe", "on", "--evidence", evidence])
             .timeout(Duration::from_secs(60))
             .target(py(SCRIPT, &[]))
             .run()
@@ -3728,7 +3746,7 @@ fn j4_w3_an_agent_connect_withdrawn_before_the_mediator_received_it_is_excluded(
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = c
         .jail
-        .args(["--evidence", "strict"])
+        .args(["--observe", "on", "--evidence", "strict"])
         .timeout(Duration::from_secs(60))
         .target(vec![binary.into_os_string()])
         .run()

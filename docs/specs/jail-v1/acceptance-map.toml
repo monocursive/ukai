@@ -582,12 +582,12 @@ tests = [
 id = "X05.3"
 gate = "X05"
 clause = "Under none, EOF on stdout reaches the caller when the target closes it, as in direct execution"
-tag = "live-cli"
+tag = "recorded-limit"
 tests = [
-  "ukai-jail/tests/j5_process_linux.rs::x05_under_none_eof_reaches_the_caller_when_the_target_closes_its_stdout",
   "ukai-jail/tests/j5_process_portable.rs::an_in_process_run_leaves_the_hosts_stdout_where_it_was",
 ]
-note = "Product fix (J5-B1): the supervisor kept its own stdout copy for the whole run. The portable test guards that releasing stdout is the binary's opt-in, not the library's (in-process use). The contained profiles, and stderr, are X05.4's recorded limit."
+limit = "docs/ARCHITECTURE.md § Phased Delivery: Hard-removed `--profile none`, `ProfileName::None`, `platform/linux/uncontained.rs`, `state/uncontained.rs`, the `uncontained.epoch` marker subsystem, and `none`-only test suites"
+note = "Product fix (J5-B1): the supervisor kept its own stdout copy for the whole run. The portable test guards that releasing stdout is the binary's opt-in, not the library's (in-process use). The contained profiles, and stderr, are X05.4's recorded limit; the `none` profile was removed in 0.2.0."
 
 [[clause]]
 id = "X05.2"

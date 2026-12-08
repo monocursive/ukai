@@ -947,6 +947,15 @@ fn run_beside(foreign: Foreign, args: &[&str], target: &[&str]) -> Beside {
         argv.push("--trace-fd".into());
         argv.push(TRACE_FD.to_string().into());
     }
+    if args.first() == Some(&"doctor") {
+        // 0.2.0 defaults to observe=off; opt into observe=on so doctor
+        // exercises both the host probe and closed_set_observation requirement.
+        fs::write(
+            dir.join("config/config.toml"),
+            "[jail.observation]\nmode = \"on\"\n",
+        )
+        .expect("config.toml");
+    }
     if args.first() == Some(&"run") {
         argv.push("--receipt".into());
         argv.push(dir.join("receipt.json").into_os_string());

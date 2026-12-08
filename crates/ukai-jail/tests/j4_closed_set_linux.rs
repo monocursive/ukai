@@ -69,6 +69,7 @@ fn case(profile: ProfileName, evidence: &str) -> Case {
         .arg("run")
         .arg("--profile")
         .arg(profile.as_str())
+        .args(["--observe", "on"])
         .arg("--evidence")
         .arg(evidence)
         .arg("--workspace")

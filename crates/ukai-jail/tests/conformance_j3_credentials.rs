@@ -763,7 +763,7 @@ fn c02_a_withheld_gate_with_observation_on_verifies_the_teardown_and_cleans() {
     // depends on that timing.
     for round in 0..5 {
         let (jail, workspace) = launched("fixture", PLAIN_PROFILE);
-        let run = withheld(jail, &workspace.join("ran"));
+        let run = withheld(jail.args(["--observe", "on"]), &workspace.join("ran"));
         let attempt = attempt_of(&run);
         let receipt = jail_json(&attempt);
         assert_eq!(receipt["phase"], "refused", "round {round}");

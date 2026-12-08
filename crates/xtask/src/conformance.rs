@@ -124,6 +124,7 @@ pub const SOURCE_PATHSPECS: &[&str] = &[
     "rust-toolchain.toml",
     ".cargo",
     "crates",
+    "docs/ARCHITECTURE.md",
     "docs/specs",
     ":(glob)docs/benchmarks/jail/*",
     "docs/benchmarks/jail/fixtures",

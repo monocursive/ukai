@@ -13,7 +13,7 @@ rust_version = "1.98.1"
 
 # Cargo.lock, byte for byte
 [cargo_lock]
-sha256 = "34c1eb6ff5887a6cc5fee6c1cd8a7f8d3def87e1e5ee9c0b42a4c67052955f29"
+sha256 = "7a79fa8ae52e92c06c22bd5b8ed29d238d3bce78e8270dd9ff85728b174943eb"
 packages = 194
 
 # The seccomp programs' digests, from docs/specs/jail-v1/evidence/seccomp-table-*.txt

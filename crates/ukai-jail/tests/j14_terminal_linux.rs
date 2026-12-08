@@ -1685,7 +1685,11 @@ fn k61_an_unprovable_tree_death_still_restores_the_terminal_and_says_so() {
     if !common::live() {
         return;
     }
-    let mut session = Session::start(Options::run("tool", &[], &["sleep", "60000"]));
+    let mut session = Session::start(Options::run(
+        "tool",
+        &["--observe", "on"],
+        &["sleep", "60000"],
+    ));
     assert!(
         session
             .terminal

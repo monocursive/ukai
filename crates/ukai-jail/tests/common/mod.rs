@@ -42,6 +42,20 @@ pub fn private_tempdir() -> TempDir {
         .expect("a temporary directory")
 }
 
+/// Writes an operator `config.toml` into `config_dir` opting into
+/// `existing_and_root` protected coverage for tests that specifically exercise
+/// nested `.git`/`.ukai` scanning, pinning, and mount-table bounds rather than
+/// the 0.2.0 `root_only` default.
+pub fn enable_existing_and_root(config_dir: &std::path::Path) {
+    std::fs::create_dir_all(config_dir).expect("create config dir");
+    std::fs::set_permissions(config_dir, Permissions::from_mode(0o700)).expect("0700 config dir");
+    std::fs::write(
+        config_dir.join("config.toml"),
+        "[jail.filesystem]\nprotected_coverage = \"existing_and_root\"\n",
+    )
+    .expect("write config.toml");
+}
+
 // ---------------------------------------------------------------------------
 // The descriptor limit a run starts from
 // ---------------------------------------------------------------------------

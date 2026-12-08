@@ -44,7 +44,8 @@ fn real_control_separates_child_streams_closes_inherited_fds_and_preserves_exit_
     let Some(jail) = live_jail() else {
         return;
     };
-    for profile in ["tool", "none"] {
+    let profile = "tool";
+    {
         for sink in ["file", "pipe", "socket"] {
             let mut fixture = Fixture::new(&jail);
             // The result socket must reach EOF despite a newly started writer remaining alive.
@@ -111,7 +112,8 @@ fn real_control_disconnect_and_backpressure_do_not_rewrite_outcome_or_repeat_exe
     let Some(jail) = live_jail() else {
         return;
     };
-    for profile in ["tool", "none"] {
+    let profile = "tool";
+    {
         for fault in ["disconnect", "stalled", "nonblocking-stalled"] {
             let fixture = Fixture::new(&jail);
             let (reader, mut sender) = pipe();

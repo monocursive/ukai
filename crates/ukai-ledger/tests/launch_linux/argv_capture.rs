@@ -9,7 +9,8 @@ fn real_argv_capture_is_private_opt_in_exact_and_bounded_without_reexecution() {
     let Some(jail) = live_jail() else {
         return;
     };
-    for profile in ["tool", "none"] {
+    let profile = "tool";
+    {
         for limit in [None, Some(0), Some(9), Some(1024)] {
             let fixture = Fixture::new(&jail);
             let mut command = fixture.command_with_profile("argv", true, profile);
@@ -110,7 +111,8 @@ fn real_argv_capture_survives_owner_death_without_claiming_execution_outcome() {
     let Some(jail) = live_jail() else {
         return;
     };
-    for profile in ["tool", "none"] {
+    let profile = "tool";
+    {
         let fixture = Fixture::new(&jail);
         let mut command = fixture.command_with_profile("argv-owner-death", true, profile);
         command.args([

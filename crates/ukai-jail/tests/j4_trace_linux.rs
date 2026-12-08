@@ -61,6 +61,7 @@ fn case(evidence: &str, opens: usize, sleep_ms: u64) -> Case {
     std::fs::write(&script, serde_json::to_vec(&steps).unwrap()).expect("the script");
     let jail = jail
         .arg("run")
+        .args(["--observe", "on"])
         .arg("--workspace")
         .arg(&workspace)
         .args(["--evidence", evidence])
@@ -350,6 +351,7 @@ fn j4_r03_the_wall_is_enforced_while_the_trace_queue_is_full() {
     std::fs::write(&script, serde_json::to_vec(&steps).unwrap()).expect("the script");
     let mut spawned = jail
         .arg("run")
+        .args(["--observe", "on"])
         .arg("--workspace")
         .arg(&workspace)
         .args(["--evidence", "best-effort"])

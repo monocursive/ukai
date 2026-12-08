@@ -57,6 +57,7 @@ fn a_mount_table_past_its_bytes_is_refused_with_a_receipt() {
         return;
     }
     let jail = Jail::new().unwrap();
+    common::enable_existing_and_root(&jail.config_dir());
     let workspace = jail.root().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     plant(&workspace);

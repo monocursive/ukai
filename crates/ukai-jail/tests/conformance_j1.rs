@@ -174,6 +174,7 @@ fn s11_allowed_write() {
     let target = case.workspace.join("allowed.txt");
     let run = case
         .jail
+        .args(["--observe", "on"])
         .target([
             case.fixture.as_os_str(),
             OsStr::new("open"),
@@ -264,6 +265,7 @@ fn s11_protected_access_fails() {
 
     let run = case
         .jail
+        .args(["--observe", "on"])
         .target([
             case.fixture.as_os_str(),
             OsStr::new("open"),
@@ -309,7 +311,7 @@ fn s11_protected_access_fails() {
     assert_eq!(field(settled, "/lifetime/tree_empty"), true);
     assert_eq!(
         field(settled, "/applied/filesystem/protected_coverage"),
-        "existing_and_root"
+        "root_only"
     );
 }
 
@@ -414,7 +416,7 @@ fn s11_agent_protects_git_persistence_points() {
     assert_eq!(field(settled, "/containment"), "enforced");
     assert_eq!(
         field(settled, "/applied/filesystem/protected_coverage"),
-        "existing_and_root"
+        "root_only"
     );
 }
 
@@ -426,6 +428,7 @@ fn s11_exec_descendant() {
     let case = case();
     let run = case
         .jail
+        .args(["--observe", "on"])
         .target([
             case.fixture.as_os_str(),
             OsStr::new("exec"),
@@ -477,7 +480,7 @@ fn s11_wall_expiry_separate_run() {
     let case = case();
     let run = case
         .jail
-        .args(["--limit", "wall=500ms"])
+        .args(["--observe", "on", "--limit", "wall=500ms"])
         .target([
             case.fixture.as_os_str(),
             OsStr::new("sleep"),
@@ -657,6 +660,7 @@ fn s11_mknod_is_one_fs_create() {
     let node = case.workspace.join("fifo");
     let run = case
         .jail
+        .args(["--observe", "on"])
         .target([
             case.fixture.as_os_str(),
             OsStr::new("mknod"),
@@ -709,6 +713,7 @@ fn s11_truncate_is_one_fs_write_that_says_it_truncated() {
     std::fs::write(&file, vec![b'x'; 4096]).expect("a file to shorten");
     let run = case
         .jail
+        .args(["--observe", "on"])
         .target([
             case.fixture.as_os_str(),
             OsStr::new("truncate"),
@@ -758,6 +763,7 @@ fn s11_ftruncate_names_no_path_and_is_not_covered() {
     std::fs::write(&file, vec![b'x'; 4096]).expect("a file to shorten");
     let run = case
         .jail
+        .args(["--observe", "on"])
         .target([
             case.fixture.as_os_str(),
             OsStr::new("ftruncate"),
@@ -857,7 +863,7 @@ fn o03_an_unreadable_argument_is_not_a_hole_in_coverage() {
     let fixture = UNREADABLE_PATH_FIXTURE.replace("__NR_OPENAT__", &libc::SYS_openat.to_string());
     let run = case
         .jail
-        .args(["--evidence", "strict"])
+        .args(["--observe", "on", "--evidence", "strict"])
         .target([
             OsStr::new("/usr/bin/python3"),
             OsStr::new("-c"),
@@ -930,6 +936,7 @@ fn o02_a_thread_is_not_a_process() {
     let case = case();
     let run = case
         .jail
+        .args(["--observe", "on"])
         .target([case.fixture.as_os_str(), OsStr::new("thread")])
         .run()
         .expect("the jail runs");
@@ -1253,7 +1260,7 @@ fn l01_a_target_that_ignores_the_cooperative_stop_dies_of_the_forced_one() {
     // steps happen in that order and that the grace is real.
     let run = case
         .jail
-        .args(["--limit", "wall=500ms"])
+        .args(["--observe", "on", "--limit", "wall=500ms"])
         .target([
             case.fixture.as_os_str(),
             OsStr::new("ignore-term"),
@@ -1450,6 +1457,7 @@ fn i03_gate() {
         let marker = case.workspace.join("released.txt");
         let mut spawned = case
             .jail
+            .args(["--observe", "on"])
             .gate()
             .receipt()
             .target([
@@ -1525,6 +1533,7 @@ fn i03_gate() {
         let marker = case.workspace.join("never.txt");
         let mut spawned = case
             .jail
+            .args(["--observe", "on"])
             .gate()
             .receipt()
             .target([
@@ -1556,6 +1565,7 @@ fn i03_gate() {
         let marker = case.workspace.join("wrong.txt");
         let mut spawned = case
             .jail
+            .args(["--observe", "on"])
             .gate()
             .receipt()
             .target([
