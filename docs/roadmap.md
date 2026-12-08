@@ -54,7 +54,8 @@ runs the credential vault and egress proxy on the macOS host over vsock port
 and relays interactive PTY sessions (`ukai-jail vm status` / `ukai-jail vm stop`).
 The [15 November signed-image record](benchmarks/jail/results/macos-vm-admission-2026-11-15/README.md)
 backs twelve legacy disk/seed-bound guest admissions; rebuilt Phase 3 images
-still need fresh signed qualification before public release. Historical J16/J17
+still need fresh signed qualification before public release, and K108–K113
+remain `untested` in `crates/ukai-jail/dist/release.json`. Historical J16/J17
 development records
 ([measurement spike](benchmarks/jail/results/macos-custody-spike-2026-11-01/README.md),
 [kickstart-fix record](benchmarks/jail/results/macos-k90-kickstart-fix-2026-11-02/README.md),

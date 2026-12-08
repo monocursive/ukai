@@ -196,15 +196,18 @@ installed VM image, `ukai-jail` remains inspect-only (`version`, `explain`,
 `doctor`, `gc`, `diff`, `apply`, `discard`) and refuses execution cleanly.
 
 When a prepared Apple Silicon warm microVM image is installed under
-`~/.local/share/ukai-vm` (or `UKAI_VM_HOME`), `ukai-jail` selects the warm
-microVM automatically for contained runs (`--vm` remains accepted to require
-the VM backend explicitly). The warm guest starts on first use, reuses one boot
-across attempts, runs `ukai-jail` inside the Linux ARM64 guest, routes egress
-and vaulted credentials through the macOS host proxy over vsock port `1025`
-with zero guest NIC, relays interactive PTY I/O and `SIGWINCH` resizes, and
-supports `--isolate` over a read-only virtio-fs share with `overlay.json` /
-`overlay.patch` exported back to macOS. Inspect or stop the warm guest with
-`ukai-jail vm status` and `ukai-jail vm stop`.
+`~/.local/share/ukai-vm` (or `UKAI_VM_HOME`), `ukai` (`ukai-jail`) selects the
+warm microVM automatically for contained runs (`ukai-jail run --vm` remains
+accepted to require the VM backend explicitly). Currently this client is built
+from source — no macOS `ukai-jail` client ships yet — and K108–K113 remain
+`untested` until rebuilt Phase 3 images are signed and qualified. The warm guest
+starts on first use, reuses one boot across attempts, runs `ukai-jail` inside
+the Linux ARM64 guest, routes egress and vaulted credentials through the macOS
+host proxy over vsock port `1025` with zero guest NIC, relays interactive PTY
+I/O and `SIGWINCH` resizes, and supports `--isolate` over a read-only virtio-fs
+share with `overlay.json` / `overlay.patch` exported back to macOS. Inspect,
+stop, or reset the warm guest with `ukai vm status`, `ukai vm stop`, and
+`ukai vm reset`.
 
 Like the standalone preview, workloads inside the warm microVM run Linux ARM64
 executables (no macOS Mach-O binaries, Xcode, or Apple SDKs), and

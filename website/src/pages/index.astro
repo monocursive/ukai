@@ -7,8 +7,8 @@ import { jailCommand, releasedDocument, repositoryUrl, vmCommand } from '../rele
 import { pair, inventory, corrected, labControls } from '../arena_home';
 
 const protections = [
-  { title: 'Your home directory', text: 'SSH keys, cloud credentials and your other projects do not exist inside the sandbox unless you grant them. The agent sees the system’s programs, its workspace and a scratch directory.' },
-  { title: 'Your network', text: 'No network by default. Agent profiles reach only the hosts you name, such as your model provider and package registry, through Ukai’s proxy.' },
+  { title: 'Your home directory', text: 'SSH keys, cloud credentials and your other projects do not exist inside the sandbox unless you grant them. The agent sees the system’s programs, its workspace and a scratch directory — or a Copy-on-Write isolated overlay that leaves host files untouched until you apply.' },
+  { title: 'Your secrets & network', text: 'No network by default. Agent profiles reach only the hosts you allow through Ukai’s host-side proxy. Long-lived API keys stay in the vault and are injected only in flight — the sandboxed process only ever sees a placeholder.' },
   { title: 'Your time', text: 'A hard deadline for the whole process tree. When the run ends, Ukai confirms every process is gone before it writes the final receipt.' },
 ];
 const questions = [
@@ -17,21 +17,21 @@ const questions = [
   { title: 'What couldn’t Ukai see?', field: 'coverage', text: 'What was observed, class by class, and every gap. A gap is reported, never hidden.' },
 ];
 const reasons = [
-  { title: 'One tool for every agent.', text: 'The same flags work for Claude Code, Codex, OpenCode or npm test.' },
-  { title: 'Enforced outside the agent.', text: 'You set the limits at launch and the Linux kernel enforces them, so the agent can’t loosen its own rules.' },
-  { title: 'Nothing to build.', text: 'No container image, no daemon and no sudo to run. One binary wraps the command you already use.' },
-  { title: 'A record you can check.', text: 'Every run leaves a receipt, on your laptop, your servers or in CI.' },
+  { title: 'One binary for every agent.', text: 'The same ukai CLI wraps Claude Code, Codex, OpenCode, Gemini CLI or any command (ukai-jail stays installed as a compatibility alias).' },
+  { title: 'Enforced outside the agent.', text: 'You set the limits at launch and the host kernel enforces them, so the agent can’t loosen its own rules or read vaulted secrets.' },
+  { title: 'Nothing to build.', text: 'No container image, no daemon and no sudo to run. Review autonomous edits as a diff with isolated overlays, diff and apply.' },
+  { title: 'Local and CI.', text: 'Every run leaves a fast, honest receipt — locally on Linux or Apple Silicon, and in GitHub Actions via monocursive/ukai/action.' },
 ];
 const steps = [
-  { number: '01', title: 'Set limits.', text: 'Start from a profile, then grant the paths, hosts and time the task needs.' },
-  { number: '02', title: 'Run your command.', text: 'Run your agent or CLI tool as usual. Ukai applies the limits to it and its child processes.' },
-  { number: '03', title: 'Review the run.', text: 'Read the receipt for the policy applied, the result and any gaps in observation. Then review the file changes.' },
+  { number: '01', title: 'Vault once.', text: 'Store a provider token with ukai auth set. Real credentials stay on the host and never enter the sandbox.' },
+  { number: '02', title: 'Run your agent.', text: 'Launch ukai claude locally (add --isolate for a Copy-on-Write overlay) or wire monocursive/ukai/action in CI.' },
+  { number: '03', title: 'Review the diff & receipt.', text: 'Inspect changed files with ukai diff, read what hosts and limits applied, then apply or discard.' },
 ];
 const limits = [
-  'An agent can still change the files you make writable and send readable data to the hosts you allow. Keep grants small and review the changes.',
-  'Observation covers a defined set of operations, not every read. The receipt says which ones it covered.',
-  'Containment relies on the host kernel. Stable Linux support covers the audited Ubuntu 26.04.1 x86_64 configuration.',
-  'The Mac preview runs offline Linux commands in a VM. It does not run native Mac programs or online agents.',
+  'An agent can still change the files you make writable and send readable data to the hosts you allow. Keep grants small and review isolated diffs before applying.',
+  'Default chokepoint mode enforces all kernel and proxy boundaries with low overhead while leaving per-process exec and direct connects unobserved unless --trace is passed; the receipt states what was covered.',
+  'Containment relies on the host kernel. Published stable 0.1.1 covers the qualified Ubuntu 26.04.1 LTS x86_64 and ARM64 configurations.',
+  'The published Mac preview runs offline Linux ARM64 commands in a disposable VM. On source builds, macOS unifies on a warm Linux ARM64 microVM with host-side vaulting; native macOS Mach-O binaries and Xcode SDKs remain out of scope.',
 ];
 // A real run on the Linux reference host (x86_64, Ubuntu 26.04), 15 October 2026,
 // recorded in docs/benchmarks/jail/website-sample-run-2026-10-15.md. The output
@@ -110,14 +110,14 @@ const refusalRecord = `${repositoryUrl}/blob/dev/docs/benchmarks/jail/claude-cod
 const renamedPreview = jailCommand !== 'ukai-jail';
 const renamedVm = vmCommand !== 'ukai-vm';
 ---
-<Site title="Ukai — Sandbox for coding agents on Linux" description="Ukai sandboxes Claude Code, Codex, OpenCode and any CLI on Linux: limit files, network and runtime, and get a receipt of every run.">
+<Site title="Ukai — Zero-secret-exposure sandbox for coding agents" description="Ukai sandboxes Claude Code, Codex, OpenCode, Gemini CLI and any command locally (ukai) and in CI (monocursive/ukai/action): credentials stay in the host vault, workspaces isolate cleanly, and every run ends with a receipt.">
   <section class="hero container" aria-labelledby="hero-heading">
     <div class="hero-copy">
-      <p class="eyebrow">Open-source sandbox for coding agents</p>
+      <p class="eyebrow">Zero-secret-exposure sandbox for coding agents</p>
       <h1 id="hero-heading">Give your agent a repo, not your machine.</h1>
-      <p class="introduction">Ukai wraps Claude Code, Codex, OpenCode or any command-line tool on Linux. You choose which files it can touch, which hosts it can reach and how long it can run. Every run ends with a receipt: what was allowed, what happened, and what Ukai couldn’t see.</p>
+      <p class="introduction">Ukai wraps Claude Code, Codex, OpenCode, Gemini CLI or any CLI — locally (<code>ukai claude</code>) and in CI (<code>monocursive/ukai/action</code>). Credentials stay in a host-side vault, workspaces can run isolated and be reviewed as a diff, and every run ends with an honest receipt.</p>
       <InstallCommand id="hero-install" label="Install" compact />
-      <p class="preview-label">Linux x86_64 and ARM64 stable · macOS VM preview · MIT</p>
+      <p class="preview-label">Linux x86_64 &amp; ARM64 stable · Apple Silicon VM preview · GitHub Action · MIT</p>
       <div class="hero-actions">
         <ActionLink href="/guide/" primary>Read the quickstart</ActionLink>
         <ActionLink href="#run" direction="down">See a real run</ActionLink>
@@ -234,7 +234,7 @@ const renamedVm = vmCommand !== 'ukai-vm';
       <div class="section-intro">
         <p class="eyebrow">Works with</p>
         <h2 id="agents-heading">The agent you already use.</h2>
-        <p>Launch profiles for 14 agents, including Claude Code, Codex, OpenCode and Gemini CLI, plus any command-line tool. All profiles are experimental; Claude Code and OpenCode have recorded live runs.</p>
+        <p>Four Tier-1 vault-backed starter profiles — Claude Code, Codex, OpenCode and Gemini CLI — plus any command-line tool with pinned <code>--toolchain</code> presets (Rust, Python, Node, Go). All profiles remain experimental; Claude Code and OpenCode have recorded live runs.</p>
         <ActionLink href={compatibility}>Compatibility records</ActionLink>
       </div>
       <div class="reasons">
@@ -257,24 +257,24 @@ const renamedVm = vmCommand !== 'ukai-vm';
   <section class="boundary-section" id="get-started" aria-labelledby="install-heading">
     <div class="container install-content">
       <div class="section-intro">
-        <p class="eyebrow">Install</p>
-        <h2 id="install-heading">Install Ukai</h2>
-        <p>Choose the quickstart for your platform.</p>
+        <p class="eyebrow">Two doors</p>
+        <h2 id="install-heading">Local CLI and GitHub Actions CI</h2>
+        <p>Use <code>ukai</code> on your machine or <code>monocursive/ukai/action</code> in CI with the same policy model and receipts.</p>
       </div>
       <InstallCommand id="install" />
-      <p class="install-note">The installer detects your platform and verifies SHA-256 hashes. No compiler or sudo required.</p>
+      <p class="install-note">The installer detects your platform, verifies pinned SHA-256 hashes, and provides both <code>ukai</code> and <code>ukai-jail</code> on Linux. No compiler or sudo required.</p>
       <div class="platforms">
         <article class="platform">
-          <p class="eyebrow">Linux</p>
-          <h3>Run agents and CLI tools.</h3>
-          <p>Stable 0.1.1 for the tested Ubuntu x86_64 and ARM64 hosts.</p>
-          <ActionLink href="/guide/#install-ukai-jail">Linux quickstart</ActionLink>
+          <p class="eyebrow">Local · Linux &amp; Apple Silicon</p>
+          <h3>Run agents and CLI tools locally.</h3>
+          <p>Stable 0.1.1 for Ubuntu x86_64 &amp; ARM64 (<code>ukai doctor --fix</code> guides Ubuntu 24.04 setup). Apple Silicon macOS 27+ uses the signed VM preview today, with a unified warm microVM backend in source builds.</p>
+          <ActionLink href="/guide/#install-ukai-jail">Local quickstart</ActionLink>
         </article>
         <article class="platform">
-          <p class="eyebrow">macOS VM preview</p>
-          <h3>Run offline Linux commands.</h3>
-          <p>Runs in a disposable VM. Requires Apple Silicon, macOS 27+, and 8 GiB free APFS storage.</p>
-          <ActionLink href="/guide/#macos-vm-preview">Mac quickstart &amp; limits</ActionLink>
+          <p class="eyebrow">CI · GitHub Actions</p>
+          <h3>Run agents in CI with diff artifacts.</h3>
+          <p><code>monocursive/ukai/action</code> vaults runner secrets, runs under Copy-on-Write <code>isolate: true</code> with pinned toolchains, and uploads a secret-scanned patch + receipt summary.</p>
+          <ActionLink href="/guide/#ci-github-actions">CI action guide</ActionLink>
         </article>
       </div>
       {renamedPreview && (
