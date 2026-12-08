@@ -1186,10 +1186,10 @@ platform_arch = "x86_64"
 platform_kernel = "Linux 7.0.0-31-generic"
 platform_os = "linux"
 ready = true
-revision = "843f3556937f30f813106984e7d9ac94b2ddeb76"
+revision = "ce840595fc283d760baf127ab614928f0420a909"
 rustc = "rustc 1.98.1 (48a229cea 2026-09-01)"
 target = "x86_64-unknown-linux-gnu"
-ukai_jail_sha256 = "f8163e36b9eaa23b817fe7ba2e63f0d8898fb0fb2c6a32235524da4c72336415"
+ukai_jail_sha256 = "52ffc8b6ef3ae0e63b0c1162ca0160ab589e6b1d32b9e276688df6e359910ae5"
 unknown = ["supervisor_scope.reason", "supervisor_scope.reason_code", "supervisor_scope.unit"]
 verification = ["inputs_match_tree", "revision_is_ancestor_of_head", "inputs_match_revision", "frozen_inputs_unchanged_since_revision"]
 
@@ -1235,7 +1235,7 @@ swap_total_kib = 8388604
 "user.max_user_namespaces" = "11829"
 
 [tested.supervisor_scope]
-cgroup = "/user.slice/user-1001.slice/user@1001.service/app.slice/run-p247563-i42190260.scope"
+cgroup = "/user.slice/user-1001.slice/user@1001.service/app.slice/run-p418470-i42355924.scope"
 state = "already_delegated"
 
 # --- the tested aarch64 run (cargo xtask freeze --doctor) ---
@@ -1248,10 +1248,10 @@ platform_arch = "aarch64"
 platform_kernel = "Linux 7.0.0-43-generic"
 platform_os = "linux"
 ready = true
-revision = "9617a6aa0248096f28b0f0d640cc35fc31362fae"
+revision = "ce840595fc283d760baf127ab614928f0420a909"
 rustc = "rustc 1.98.1 (48a229cea 2026-09-01)"
 target = "aarch64-unknown-linux-gnu"
-ukai_jail_sha256 = "e6578af56c115fde1713306330f59a4086f9900b4e787879825de6c9730174fb"
+ukai_jail_sha256 = "ad454c09b6ed84a80298e6b454205374a978d5236768742d74bdcfdad5de523b"
 unknown = ["supervisor_scope.reason", "supervisor_scope.reason_code", "supervisor_scope.unit"]
 verification = ["inputs_match_tree", "revision_is_ancestor_of_head", "inputs_match_revision", "frozen_inputs_unchanged_since_revision"]
 
@@ -1285,7 +1285,7 @@ root_controllers = ["cpuset", "cpu", "io", "memory", "hugetlb", "pids", "rdma", 
 subtree_control = ["cpu", "memory", "pids"]
 
 [tested_aarch64.host.memory]
-mem_total_kib = 6039768
+mem_total_kib = 6039772
 swap_total_kib = 4194300
 
 [tested_aarch64.host.sysctls]
@@ -1297,5 +1297,5 @@ swap_total_kib = 4194300
 "user.max_user_namespaces" = "21089"
 
 [tested_aarch64.supervisor_scope]
-cgroup = "/user.slice/user-1001.slice/user@1001.service/app.slice/run-p77514-i72603.scope"
+cgroup = "/user.slice/user-1001.slice/user@1001.service/app.slice/run-p9602-i6528.scope"
 state = "already_delegated"

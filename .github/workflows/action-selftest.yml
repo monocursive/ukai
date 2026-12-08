@@ -214,7 +214,7 @@ jobs:
         env:
           ART: ${{ runner.temp }}/selftest/art-launch
         run: |
-          export UKAI_CONFIG_DIR=$RUNNER_TEMP/ukai/config UKAI_DATA_DIR=$RUNNER_TEMP/ukai/data
+          export UKAI_CONFIG_DIR=$RUNNER_TEMP/ukai/config UKAI_DATA_DIR=$RUNNER_TEMP/ukai/data UKAI_JAIL_OBSERVE=on
           jail=$RUNNER_TEMP/ukai/bin/ukai-jail
           cd "$LAUNCH_WS"
           printf '%s' "$SELFTEST_TOKEN" | "$jail" credential set --force anthropic
