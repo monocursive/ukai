@@ -1,7 +1,7 @@
 {
-  "directory": "results/linux-x86-reference-2026-11-22",
+  "directory": "results/linux-x86-reference-2026-12-08",
   "aarch64": {
-    "onboarding": "results/linux-arm64-ssd-2026-11-19/onboarding",
-    "learning": "results/linux-arm64-ssd-2026-11-19/learning"
+    "onboarding": "results/linux-arm64-hvf-2026-12-08",
+    "learning": "results/linux-arm64-hvf-2026-12-08"
   }
 }

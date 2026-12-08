@@ -488,9 +488,22 @@ def main():
             result['learning_fixture_proposed'] = str(needed) in learned['read_only']
         # From the project, as the guide runs it: doctor treats the current
         # directory as the workspace, and home holds the stored credential.
+        # Tier-1 profiles whose provider credential is not stored in this guest
+        # (codex/gemini) must still report every host requirement available and
+        # only `source_missing` on their vaulted credential.
         for profile in PROFILES:
-            run(f'doctor-{profile}', [binary, 'doctor', '--launch', profile, '--json'],
-                cwd=workspace)
+            expects_ready = (profile in ('claude', 'opencode')
+                             and args.credential_file is not None)
+            done = run(f'doctor-{profile}', [binary, 'doctor', '--launch', profile, '--json'],
+                       check=expects_ready, cwd=workspace)
+            doctor = json.loads(done.stdout)
+            caps = {c['name']: c['status'] for c in doctor['capabilities']}
+            assert all(caps.get(req) == 'available' for req in doctor['requirements']), (
+                f'doctor-{profile}: host requirement unavailable'
+            )
+            if not expects_ready:
+                creds = doctor['launch']['credentials']
+                assert creds and all(c['reason_code'] == 'source_missing' for c in creds), creds
         distribution_checks()
         result['rust_after'] = {name: shutil.which(name) for name in rust}
         assert not any(result['rust_after'].values())
