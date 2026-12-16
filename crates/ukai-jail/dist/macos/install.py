@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -64,8 +65,10 @@ class Installation:
         self.state = self.apps / STATE
         self.journal = self.apps / JOURNAL
         self.bin = self.home / '.local/bin'
-        self.link = self.bin / 'ukai-jail'
+        self.link = self.bin / 'ukai'
         self.target = str(self.app / native.EXECUTABLE)
+        # Native re-exec needs the canonical app executable, including argv[0].
+        self.launcher = os.fsencode('#!/bin/sh\nexec ' + shlex.quote(self.target) + ' "$@"\n')
         self.hook = hook
 
     @contextlib.contextmanager
@@ -100,7 +103,10 @@ class Installation:
     def link_state(self):
         if not exists(self.link):
             return 'absent'
-        if self.link.is_symlink() and os.readlink(self.link) == self.target:
+        info = self.link.lstat()
+        if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o700 and info.st_size == len(self.launcher)
+                and native.read_regular(self.link) == self.launcher):
             return 'owned'
         return 'unrelated'
 
@@ -121,15 +127,24 @@ class Installation:
         else:
             native.require(record is None, 'Installation record exists but Ukai.app is missing')
         native.require(not installing or self.link_state() != 'unrelated',
-                       'Refusing to replace an unrelated ~/.local/bin/ukai-jail')
+                       'Refusing to replace an unrelated ~/.local/bin/ukai')
         return record
 
     def set_link(self, wanted):
         current = self.link_state()
         if wanted == 'owned' and current != 'owned':
             native.require(current == 'absent', 'Command changed during transaction; refusing to replace it')
-            # symlink creation fails atomically if another command appeared.
-            os.symlink(self.target, self.link)
+            fd, temporary = tempfile.mkstemp(prefix='.ukai-command-', dir=self.bin)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(self.launcher)
+                    stream.flush()
+                    os.fchmod(fd, 0o700)
+                    os.fsync(fd)
+                # Atomic, no replacement if another command appeared.
+                os.link(temporary, self.link)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
         elif wanted != 'owned' and current == 'owned':
             self.link.unlink()
         sync_directory(self.bin)
@@ -221,6 +236,8 @@ class Installation:
             self.hook('published')
             self.set_link('owned' if new else 'absent')
             self.hook('activated')
+            if new and new['signing'] == 'developer-id':
+                self.check_launch(new)
             self.set_record(new, (old, new))
             journal['phase'] = 'committed'
             atomic_json(self.journal, journal)
@@ -228,6 +245,22 @@ class Installation:
             self.recover_locked()
             raise
         self.cleanup(work)
+
+    def check_launch(self, report):
+        native.require(self.link_state() == 'owned' and self.matches(self.app, report),
+                       'Installation changed before launch')
+        native.require(native.version(self.link) == report['provenance']['build'],
+                       'Installed command has the wrong version')
+        with tempfile.TemporaryDirectory(prefix='ukai-check-') as name:
+            root = Path(name).resolve()
+            workspace = root / 'workspace'
+            workspace.mkdir()
+            env = dict(HOME=str(root), PATH='/usr/bin:/bin', UKAI_DATA_DIR=str(root / 'data'),
+                       UKAI_CONFIG_DIR=str(root / 'config'))
+            check = native.execute([self.link, 'run', '--profile', 'tool', '--isolate', '--',
+                                    '/usr/bin/uname', '-s'], cwd=workspace, env=env, timeout=30,
+                                   stdin=subprocess.DEVNULL)
+            native.require(check.stdout.strip() == b'Darwin', 'Native launch did not return Darwin')
 
     def install(self, package, allow_unsigned=False):
         with self.locked():
@@ -239,6 +272,8 @@ class Installation:
             try:
                 native.copy_bundle(package / native.APP, work / 'candidate.app', report['files'])
                 if report['signing'] == 'developer-id':
+                    native.require(report.get('team') == native.TEAM and report['notarization'] == 'stapled',
+                                   'Expected a stapled Ukai release from Monocursive')
                     native.verify_signature(work / 'candidate.app', report, distribution=True)
                 self.hook('validated')
             except BaseException:
@@ -281,7 +316,7 @@ def main():
             installation.install(args.package, args.allow_unsigned)
         else:
             getattr(installation, args.action)()
-        print(json.dumps({'action': args.action, 'qualified': False, 'native_execution': 'disabled-by-default'}))
+        print(json.dumps({'action': args.action, 'qualified': False, 'native_execution': 'preview'}))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f'Refused: {error}\n')
 

@@ -1309,43 +1309,7 @@ fn environ() -> *const *const libc::c_char {
     unsafe { environ }
 }
 
-/// The paths an `execve` should be attempted at, in order.
-///
-/// Public because the supervisor derives the same list from the same inputs:
-/// the pathname the observer reports for the target's exec transition must be
-/// one of these, or the transition is not this launcher's exec of this target
-/// and does not confirm it.
-///
-/// A name containing a slash is used as given, exactly as `execvp` defines it.
-/// Otherwise the `PATH` this process was handed is searched; an empty element
-/// means the current directory, as POSIX says. The search is done here, in
-/// code that can be read, rather than in a library call whose failure mode is
-/// to invent a shell.
-pub fn exec_candidates(program: &CString, path: Option<&OsStr>) -> Vec<CString> {
-    if program.as_bytes().contains(&b'/') {
-        return vec![program.clone()];
-    }
-    let mut out = Vec::new();
-    let raw = path.map_or_else(Vec::new, |value| value.as_bytes().to_vec());
-    for element in raw.split(|byte| *byte == b':') {
-        let mut candidate: Vec<u8> = if element.is_empty() {
-            b".".to_vec()
-        } else {
-            element.to_vec()
-        };
-        if candidate.last() != Some(&b'/') {
-            candidate.push(b'/');
-        }
-        candidate.extend_from_slice(program.as_bytes());
-        if let Ok(candidate) = CString::new(candidate) {
-            out.push(candidate);
-        }
-    }
-    if out.is_empty() {
-        out.push(program.clone());
-    }
-    out
-}
+pub use crate::platform::exec_candidates;
 
 /// Write `errno` ([`super::sys::errno_bytes`]) to `fd` and exit with `code`.
 ///

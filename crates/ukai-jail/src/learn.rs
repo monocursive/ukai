@@ -283,6 +283,7 @@ pub fn run(ctx: &Context, mut args: LearnArgs) -> Result<i32, String> {
     args.policy.evidence = Some(crate::cli::Evidence::Strict);
     let plan = supervisor::resolve_learning_plan(ctx, &args.policy).map_err(|e| e.message)?;
     let run = RunArgs {
+        expect_policy: None,
         policy: args.policy,
         argv: args.argv,
         receipt: None,

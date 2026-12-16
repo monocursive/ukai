@@ -1,17 +1,5 @@
-//! M01–M03: the macOS build runs the shared tests, refuses execution, and gets
-//! its inspection exit codes right.
-//!
-//! §3.2 and §3.3: jail-v1 ships no macOS backend, so `run` refuses with exit
-//! 125 before exec — including `--profile none`, because the tree-lifetime
-//! guarantees `none` needs are not proved on this platform either. `explain`
-//! and `version` still succeed; `doctor` and `run --label-only` report every
-//! capability and exit 125.
-//!
-//! The whole file is gated to macOS: on Linux `run` executes, which makes these
-//! expectations wrong, and a test that asserts a refusal where execution works
-//! would be a lie about the platform rather than a check of it. The grammar,
-//! configuration and `explain` tests, whose claims hold on every platform, are
-//! in `portable_cli_config.rs`.
+//! An unprovisioned cargo build still inspects policy. It must refuse
+//! before execution and record the precise missing capability.
 #![cfg(target_os = "macos")]
 
 use std::path::{Path, PathBuf};
@@ -129,7 +117,7 @@ impl Harness {
 }
 
 fn assert_refusal_tuple(receipt: &serde_json::Value, containment: &str, protection: &str) {
-    assert_eq!(receipt["outcome"]["error"]["code"], "unsupported_platform");
+    assert_eq!(receipt["outcome"]["error"]["code"], "missing_capability");
     assert_eq!(
         receipt["outcome"]["error"]["remediation_category"],
         "unsupported"

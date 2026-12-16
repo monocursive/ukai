@@ -285,7 +285,7 @@ pub fn verify_project_requests(
 }
 
 /// Atomically writes a mode-0600 operator file (creating parent dirs with 0700).
-fn write_operator_atomic(path: &Path, content: &str) -> Result<(), JailError> {
+pub(crate) fn write_operator_atomic(path: &Path, content: &str) -> Result<(), JailError> {
     let parent = path
         .parent()
         .ok_or_else(|| err_cfg("config", "target file has no parent directory"))?;

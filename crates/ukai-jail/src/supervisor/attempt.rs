@@ -248,6 +248,22 @@ impl<'a> Attempt<'a> {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        let _preview = if let Some(port) = request.snapshot.development.listen {
+            match crate::workflow::preview::Preview::start(self.attempt_id.as_str(), port) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    return self.refuse(&JailError::new(
+                        ErrorCode::InvalidConfig,
+                        ErrorStage::Preparing,
+                        Remediation::Configuration,
+                        format!("cannot start private preview on 127.0.0.1:{port}: {e}"),
+                    ));
+                }
+            }
+        } else {
+            None
+        };
         let prepared = match self.prepare(request, argv) {
             Ok(prepared) => prepared,
             Err(error) => return self.refuse(&error),
@@ -306,6 +322,23 @@ impl<'a> Attempt<'a> {
         if let Some(error) = first_unsatisfied(requirements, &capabilities) {
             return Err(error);
         }
+        #[cfg(target_os = "macos")]
+        if self.ctx.platform.identity().os == crate::records::Os::Macos {
+            crate::platform::macos::boundary::require_supported_staging_request(&request)?;
+            if request.snapshot.development.strict_proxy {
+                crate::diag!(
+                    "ukai-jail: strict HTTP proxy checks the agent's live socket. Fork and re-exec are denied."
+                );
+            } else if request.snapshot.development.strict_vault {
+                crate::diag!(
+                    "ukai-jail: strict vault requires a Unix-socket client. Fork and re-exec are denied."
+                );
+            } else if request.snapshot.roots.vendor_state.is_some() {
+                crate::diag!(
+                    "ukai-jail: macOS vault binding is attempt-wide. Any child with proxy access and a placeholder can use the credential at permitted destinations."
+                );
+            }
+        }
         // §8.1 step 2 and §12: register vendor state before creating it,
         // then stage credentials into it, before any boundary.
         self.checkpoint(ErrorStage::Preparing)?;
@@ -328,7 +361,10 @@ impl<'a> Attempt<'a> {
         self.pre_exec_lines(&argv, prepared.state_line);
         // §10: the proxy directory is registered before it is created,
         // outside every shared root, for a proxy-mode profile only.
-        let proxy = if self.plan.guest_program.is_some() {
+        // Native macOS connects the relay to the proxy with socket pairs.
+        let proxy = if self.plan.guest_program.is_some()
+            || self.ctx.platform.identity().os == crate::records::Os::Macos
+        {
             None
         } else {
             prepare_proxy_dir(&self.attempt_dir, &self.plan)?
@@ -733,6 +769,7 @@ impl<'a> Attempt<'a> {
             .signals
             .as_ref()
             .is_some_and(signals::SignalPipe::triggered)
+            || self.attempt_dir.root().join("stop-request").is_file()
         {
             stop(running, &mut self.record, StopReason::OperatorSignal);
         }
@@ -874,6 +911,17 @@ impl<'a> Attempt<'a> {
             // J16 (jail-macos.md §4.6): a lost custodian is recorded, and
             // the stop it starts carries `custodian_lost` as its cause; the
             // other custodian ends the tree.
+            #[cfg(target_os = "macos")]
+            RunEvent::ToolBrokerLost => {
+                let error = JailError::new(
+                    ErrorCode::CustodianLost,
+                    ErrorStage::Running,
+                    Remediation::InspectState,
+                    "the operator tool broker disconnected",
+                );
+                run.platform_loss_reported = true;
+                self.running_error(running, run, error, Some(StopReason::CustodianLost));
+            }
             RunEvent::CustodianLost => {
                 let error = JailError::new(
                     ErrorCode::CustodianLost,

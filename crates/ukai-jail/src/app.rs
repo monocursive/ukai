@@ -15,6 +15,7 @@ use crate::cli::{
     ExplainArgs, GcArgs, InitArgs, RunArgs, StateCommand, TailArgs, VersionArgs,
 };
 use crate::config;
+#[cfg(any(test, not(target_os = "macos"), ukai_es_sdk_absent))]
 use crate::observer::CoverageSummary;
 use crate::platform;
 use crate::records::{
@@ -46,6 +47,31 @@ pub fn main() -> ExitCode {
         }
         None => Cli::parse(),
     };
+    #[cfg(target_os = "macos")]
+    if let Command::Run(run) = &cli.command
+        && matches!(
+            args.get(1).and_then(|s| s.to_str()),
+            Some("claude" | "opencode")
+        )
+        && run.policy.development.agent_shell
+        && platform::macos::strict::tools::is_operator()
+    {
+        crate::diag!(
+            "ukai: native private copy · strict provider proxy · offline shell with automatic command approval. Review changes with `ukai review`."
+        );
+    }
+    #[cfg(target_os = "macos")]
+    if let Command::Run(run) = &cli.command
+        && (!run.policy.development.tools.is_empty() || run.policy.development.agent_shell)
+        && !platform::macos::strict::opencode::requested(run)
+        && !run.label_only
+        && platform::macos::strict::tools::is_operator()
+    {
+        return platform::macos::strict::tools::run(run).unwrap_or_else(|e| {
+            crate::diag!("ukai: tool broker failed: {e}");
+            ExitCode::from(125)
+        });
+    }
     // jail-v1 §6.1: the channel descriptors are taken before this process
     // opens anything it keeps (the context pins `bwrap`), so a number the
     // operator closed is still closed when the channels are checked.
@@ -69,7 +95,24 @@ pub fn main() -> ExitCode {
         Ok(context) => context,
         Err(error) => return fail(&error),
     };
+    // Resolve the backend once for inspection and execution. Installing a
+    // guest image must never change the meaning of an ordinary command.
+    #[cfg(target_os = "macos")]
+    let context = match select_backend(context, &cli.command) {
+        Ok(context) => context,
+        Err(error) => return fail(&error),
+    };
+    #[cfg(target_os = "macos")]
+    if let Command::Run(run) = &cli.command
+        && platform::macos::strict::opencode::requested(run)
+    {
+        return platform::macos::strict::opencode::run(&context, run, &args).unwrap_or_else(|e| {
+            crate::diag!("ukai: OpenCode launch failed: {e}");
+            ExitCode::from(125)
+        });
+    }
     match cli.command {
+        Command::Workflow(args) => crate::workflow::dispatch(&context, args),
         Command::Version(args) => version(&context, &args),
         Command::Explain(args) => explain(&context, &args),
         Command::Doctor(args) => doctor(&context, &args),
@@ -93,6 +136,27 @@ pub fn main() -> ExitCode {
         #[cfg(target_os = "macos")]
         Command::Vm(command) => vm(&context, &command),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn select_backend(mut context: Context, command: &Command) -> Result<Context, JailError> {
+    let use_vm = match command {
+        Command::Run(args) => args.requests_vm(),
+        Command::Doctor(args) => args.vm,
+        Command::Explain(args) => args.vm,
+        _ => false,
+    };
+    if use_vm {
+        let data_dir = crate::state::data_dir(&context.env_settings, context.home.as_deref())?;
+        let platform = platform::macos::vm::VmPlatform::new(&data_dir).map_err(|mut error| {
+            error.code = records::ErrorCode::BackendUnavailable;
+            error.stage = records::ErrorStage::Probing;
+            error.remediation = records::Remediation::HostSetup;
+            error
+        })?;
+        context.platform = Box::new(platform);
+    }
+    Ok(context)
 }
 
 /// J12: the first word of an alias names a launch profile, an operator file
@@ -501,7 +565,13 @@ fn resolve_overlay_for_cli(
     if let Some(id) = attempt_id {
         return crate::overlay::resolve_attempt_by_id(&data_dir, id);
     }
-    let ws = supervisor::state_workspace(context, workspace)?;
+    let ws = supervisor::state_workspace(context, workspace).or_else(|e| {
+        if workspace.is_none() {
+            Ok(context.cwd.clone())
+        } else {
+            Err(e)
+        }
+    })?;
     crate::overlay::resolve_attempt(&data_dir, &ws, None)
 }
 
@@ -525,8 +595,16 @@ fn overlay_diff(context: &Context, args: &DiffArgs) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.stat {
-        print!("{}", crate::overlay::format_stat(&resolved.manifest));
+        print!(
+            "{}",
+            crate::workflow::printable(&crate::overlay::format_stat(&resolved.manifest))
+        );
         return ExitCode::SUCCESS;
+    }
+    if !resolved.manifest.applied_paths.is_empty() {
+        crate::diag!(
+            "Original patch includes previously applied files. See diff --stat for remaining paths."
+        );
     }
     let patch = match crate::overlay::read_patch(&resolved) {
         Ok(patch) => patch,
@@ -544,7 +622,12 @@ fn overlay_diff(context: &Context, args: &DiffArgs) -> ExitCode {
             resolved.manifest.sensitive_paths.join(", ")
         );
     }
-    let _ = std::io::stdout().write_all(patch.as_bytes());
+    use std::io::IsTerminal as _;
+    if std::io::stdout().is_terminal() {
+        print!("{}", crate::workflow::printable(&patch));
+    } else {
+        let _ = std::io::stdout().write_all(patch.as_bytes());
+    }
     ExitCode::SUCCESS
 }
 
@@ -557,8 +640,17 @@ fn overlay_apply(context: &Context, args: &ApplyArgs) -> ExitCode {
         Ok(resolved) => resolved,
         Err(error) => return fail(&error),
     };
-    let report = match crate::overlay::apply_attempt(
+    let selected = match crate::workflow::selection(args, &resolved.manifest) {
+        Ok(s) => s,
+        Err(e) => {
+            crate::diag!("ukai: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = match crate::overlay::apply_selected(
         &resolved,
+        selected.as_ref(),
+        None,
         crate::overlay::ApplyOptions {
             allow_sensitive: args.allow_sensitive,
             force: args.force,
@@ -965,10 +1057,14 @@ fn platform_json(platform: &PlatformRecord) -> serde_json::Value {
 /// an architecture the syscall tables cover; macos-closed-v1 on a macOS build
 /// with the required SDK APIs. This is not an entitlement/live-run claim.
 fn closed_set() -> Option<&'static str> {
+    #[cfg(all(target_os = "macos", not(ukai_es_sdk_absent)))]
+    return Some(platform::macos::observe::OBSERVATION_SET);
+    #[cfg(not(all(target_os = "macos", not(ukai_es_sdk_absent))))]
     closed_set_for(cfg!(target_os = "linux"), std::env::consts::ARCH)
 }
 
 /// [`closed_set`] for a stated OS and architecture.
+#[cfg(any(test, not(target_os = "macos"), ukai_es_sdk_absent))]
 fn closed_set_for(linux: bool, arch: &str) -> Option<&'static str> {
     (linux && crate::platform::linux::seccomp::tables_cover(arch))
         .then(CoverageSummary::linux_closed_set)
@@ -1089,7 +1185,8 @@ fn explain_json(report: &ExplainReport) -> Result<serde_json::Value, JailError> 
                 // explicitly unmeasured rather than assumed available.
                 "measurement": "unmeasured",
             });
-            if let Some(reason) = crate::capability::build_unavailability(*name) {
+            if let Some(reason) = crate::capability::build_unavailability(report.platform.os, *name)
+            {
                 row["status"] = "unavailable".into();
                 row["reason_code"] = reason.into();
             }
@@ -1267,6 +1364,9 @@ fn explain_text(report: &ExplainReport) -> String {
     );
     let _ = writeln!(out, "profile {}", snapshot.profile.as_str());
     let _ = writeln!(out, "platform {}", snapshot.platform.as_str());
+    if !snapshot.development.is_empty() {
+        let _ = writeln!(out, "development {:?}", snapshot.development);
+    }
     let _ = writeln!(out, "digest {}", report.resolved.digest);
     let _ = writeln!(
         out,
@@ -1296,6 +1396,9 @@ fn explain_text(report: &ExplainReport) -> String {
             "read_only {}",
             records::escape_control(&reference.to_display())
         );
+    }
+    if snapshot.filesystem.build_exec {
+        let _ = writeln!(out, "build_exec scratch:build (private, disposable)");
     }
     for reference in &snapshot.filesystem.deny_read {
         let _ = writeln!(
@@ -1345,6 +1448,28 @@ fn explain_text(report: &ExplainReport) -> String {
                 records::escape_control(&subdir.to_display())
             );
         }
+        if snapshot.development.agent_shell {
+            let _ = writeln!(
+                out,
+                "agent shell: offline MCP tool, separate sandbox, writable private workspace"
+            );
+        }
+        if snapshot.development.strict_proxy {
+            let _ = writeln!(
+                out,
+                "native vault binding checks the first agent exec and live TCP socket ownership. Fork and subsequent exec denied."
+            );
+        } else if snapshot.development.strict_vault {
+            let _ = writeln!(
+                out,
+                "native vault binding is the first agent exec via Unix peer audit token. Fork and subsequent exec denied."
+            );
+        } else if snapshot.platform == records::Os::Macos && !launch.credentials.is_empty() {
+            let _ = writeln!(
+                out,
+                "native vault binding is attempt-wide, including descendants"
+            );
+        }
         for credential in &launch.credentials {
             let _ = writeln!(
                 out,
@@ -1386,7 +1511,9 @@ fn explain_text(report: &ExplainReport) -> String {
         );
     }
     for requirement in &report.resolved.requirements {
-        if let Some(reason) = crate::capability::build_unavailability(*requirement) {
+        if let Some(reason) =
+            crate::capability::build_unavailability(report.platform.os, *requirement)
+        {
             let _ = writeln!(
                 out,
                 "requirement {requirement} unavailable ({reason}; build-time)"
@@ -1408,25 +1535,6 @@ fn capability_json(capability: &Capability) -> serde_json::Value {
 }
 
 fn doctor(context: &Context, args: &DoctorArgs) -> ExitCode {
-    #[cfg(target_os = "macos")]
-    let vm_context;
-    #[cfg(target_os = "macos")]
-    let context = match crate::state::data_dir(&context.env_settings, context.home.as_deref())
-        .ok()
-        .and_then(|dir| crate::platform::macos::vm::VmPlatform::new(&dir).ok())
-    {
-        Some(platform) => {
-            vm_context = supervisor::Context {
-                platform: Box::new(platform),
-                env_settings: context.env_settings.clone(),
-                cwd: context.cwd.clone(),
-                home: context.home.clone(),
-                env_lookup: Box::new(supervisor::env_bytes),
-            };
-            &vm_context
-        }
-        None => context,
-    };
     let report = match supervisor::doctor(context, args) {
         Ok(report) => report,
         Err(error) => return fail(&error),
@@ -1562,6 +1670,16 @@ fn doctor_text(report: &DoctorReport) -> String {
             launch.support,
             launch.support_reason
         );
+        if report.platform.os == records::Os::Macos
+            && report
+                .requirements
+                .contains(&crate::capability::Requirement::CredentialStaging)
+        {
+            let _ = writeln!(
+                out,
+                "native vault credentials are attempt-wide. Any child with proxy access and a placeholder can use them at permitted destinations. File credentials and executable restrictions are unsupported."
+            );
+        }
         for check in &launch.credentials {
             let _ = writeln!(
                 out,
@@ -1619,7 +1737,9 @@ fn doctor_text(report: &DoctorReport) -> String {
         );
         if let Some((program, roots)) = &launch.program {
             program_text(&mut out, program, roots);
-            if let Some(interpreter) = &program.interpreter {
+            if report.platform.os != records::Os::Macos
+                && let Some(interpreter) = &program.interpreter
+            {
                 let _ = writeln!(
                     out,
                     "program binding: a credential bound to `@program` is bound to the \
@@ -1669,6 +1789,45 @@ fn doctor_text(report: &DoctorReport) -> String {
             }
         }
     }
+    // J16 (jail-macos.md §4.10): the macOS host facts `doctor` measured —
+    // the ES entitlement, the sandbox-exec profile compile, the loopback
+    // binds and the boot sysctls. Each names the probe row it came from;
+    // a probe that did not answer names its reason.
+    if report.platform.os == records::Os::Macos {
+        let _ = writeln!(
+            out,
+            "native macOS preview: the supervisor and guardian clean up descendants. If both stop, processes can survive."
+        );
+        let find = |name: &str| {
+            report
+                .capabilities
+                .iter()
+                .find(|capability| capability.name == name)
+        };
+        let line = |capability: Option<&Capability>, label: &str| match capability {
+            Some(capability) => format!(
+                "macos_{label} status={} reason={}{}",
+                capability.status.as_str(),
+                capability.reason_code.as_deref().unwrap_or("unmeasured"),
+                capability
+                    .evidence_ref
+                    .as_deref()
+                    .map(|evidence| format!(" evidence={}", records::escape_control(evidence)))
+                    .unwrap_or_default()
+            ),
+            None => format!("macos_{label} unmeasured"),
+        };
+        for name in [
+            "es_descendants",
+            "es_notify",
+            "seatbelt_profile",
+            "loopback_bind",
+        ] {
+            let _ = writeln!(out, "{}", line(find(name), name));
+        }
+        let _ = writeln!(out, "{}", line(find("bootsessionuuid"), "bootsessionuuid"));
+        let _ = writeln!(out, "{}", line(find("maxprocperuid"), "maxprocperuid"));
+    }
     if let Some(state) = &report.persistent_state {
         let _ = writeln!(
             out,
@@ -1708,19 +1867,37 @@ fn doctor_fix_text(report: &DoctorReport) -> String {
         out,
         "\nremediation (dry-run guidance; run commands yourself):"
     );
+    for (id, hint) in &missing_credentials {
+        let escaped_id = records::escape_control(id);
+        match hint {
+            Some(hint) => {
+                let _ = writeln!(
+                    out,
+                    "- credential `{escaped_id}`: {}",
+                    records::escape_control(hint)
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "- credential `{escaped_id}`: store it with `ukai-jail credential set {escaped_id}`"
+                );
+            }
+        }
+    }
+
     if report.platform.os == records::Os::Macos {
         let _ = writeln!(
             out,
-            "- macOS runs contained workloads in the per-operator warm microVM automatically \
-             once its image is installed (or explicitly with `--vm`):"
+            "- Native execution requires macOS 27 or later and a Ukai build signed with the Endpoint Security entitlement."
         );
-        let _ = writeln!(out, "    ukai-vm doctor");
-        let _ = writeln!(out, "    ukai-jail vm status");
-        let _ = writeln!(out, "    ukai-jail run --profile tool -- /bin/true");
         let _ = writeln!(
             out,
-            "  Requires Apple Silicon and a prepared VM image under ~/.local/share/ukai-vm \
-             (or UKAI_VM_HOME)."
+            "- Use vault-only profiles with managed scratch and proxy networking. Native macOS cannot enforce per-executable credential restrictions or file credentials."
+        );
+        let _ = writeln!(
+            out,
+            "- To inspect a separately installed Linux guest, use `ukai doctor --vm` and select it explicitly with `ukai run --vm`."
         );
         return out;
     }
@@ -1872,25 +2049,7 @@ fn doctor_fix_text(report: &DoctorReport) -> String {
         );
     }
 
-    for (id, hint) in &missing_credentials {
-        printed = true;
-        let escaped_id = records::escape_control(id);
-        match hint {
-            Some(hint) => {
-                let _ = writeln!(
-                    out,
-                    "- credential `{escaped_id}`: {}",
-                    records::escape_control(hint)
-                );
-            }
-            None => {
-                let _ = writeln!(
-                    out,
-                    "- credential `{escaped_id}`: store it with `ukai-jail credential set {escaped_id}`"
-                );
-            }
-        }
-    }
+    printed |= !missing_credentials.is_empty();
 
     if !printed {
         let _ = writeln!(
@@ -2126,43 +2285,6 @@ fn gc_json(report: &crate::gc::Report) -> serde_json::Value {
 fn run(context: &Context, args: &RunArgs, channels: supervisor::OperatorChannels) -> ExitCode {
     // J5-B1: X05.3 — this binary's stdout is the target's (§8.3).
     supervisor::release_stdout_after_prepare();
-    // On macOS, select the warm microVM automatically whenever a prepared VM
-    // installation is present (for contained profiles). Explicit `--vm` fails
-    // closed with `BackendUnavailable` if no image is installed; without `--vm`
-    // and without an installed image, fall back to `MacosPlatform` so refusal
-    // and vocabulary checks remain clean.
-    #[cfg(target_os = "macos")]
-    let vm_context;
-    #[cfg(target_os = "macos")]
-    let context = {
-        let explicit_vm = args.requests_vm();
-        let data_dir = match crate::state::data_dir(&context.env_settings, context.home.as_deref())
-        {
-            Ok(dir) => dir,
-            Err(error) => return fail(&error),
-        };
-        match crate::platform::macos::vm::VmPlatform::new(&data_dir) {
-            Ok(platform) => {
-                vm_context = supervisor::Context {
-                    platform: Box::new(platform),
-                    env_settings: context.env_settings.clone(),
-                    cwd: context.cwd.clone(),
-                    home: context.home.clone(),
-                    env_lookup: Box::new(supervisor::env_bytes),
-                };
-                &vm_context
-            }
-            Err(mut error) if explicit_vm => {
-                // Discovery/verification failures describe host prerequisites,
-                // not malformed CLI or policy input. No attempt exists yet.
-                error.code = crate::records::ErrorCode::BackendUnavailable;
-                error.stage = crate::records::ErrorStage::Probing;
-                error.remediation = crate::records::Remediation::HostSetup;
-                return fail(&error);
-            }
-            Err(_) => context,
-        }
-    };
     let report = supervisor::run_with_channels(context, args, channels);
     // §6.1: `--label-only` prints the proposed execution label and describes
     // each capability; it executes nothing and copies no credential.
@@ -2335,6 +2457,10 @@ fn internal_subcommand() -> Option<ExitCode> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let first = args.get(1)?;
     match first.to_str()? {
+        #[cfg(target_os = "macos")]
+        "__guardian" => Some(platform::macos::guardian::guardian_main(&args[2..])),
+        #[cfg(target_os = "macos")]
+        "__launch-macos" => platform::macos::launcher::launch_main(&args[2..]),
         #[cfg(target_os = "linux")]
         "__watch" => crate::platform::linux::watch::watcher_main(&args[2..]),
         #[cfg(target_os = "linux")]
@@ -2795,7 +2921,9 @@ mod tests {
         for arch in ["x86_64", "aarch64"] {
             assert_eq!(closed_set_for(false, arch), None, "macOS {arch}");
         }
-        // And the running binary uses exactly that rule.
+        #[cfg(all(target_os = "macos", not(ukai_es_sdk_absent)))]
+        assert_eq!(closed_set(), Some("macos-closed-v1"));
+        #[cfg(not(all(target_os = "macos", not(ukai_es_sdk_absent))))]
         assert_eq!(
             closed_set(),
             closed_set_for(cfg!(target_os = "linux"), std::env::consts::ARCH)

@@ -31,15 +31,19 @@ pub enum ToolchainPreset {
     Python,
     Node,
     Go,
+    #[cfg(target_os = "macos")]
+    Xcode,
 }
 
 impl ToolchainPreset {
     /// All supported toolchain presets.
-    pub const ALL: [ToolchainPreset; 4] = [
+    pub const ALL: [ToolchainPreset; 4 + cfg!(target_os = "macos") as usize] = [
         ToolchainPreset::Rust,
         ToolchainPreset::Python,
         ToolchainPreset::Node,
         ToolchainPreset::Go,
+        #[cfg(target_os = "macos")]
+        ToolchainPreset::Xcode,
     ];
 
     /// Canonical wire/CLI name.
@@ -50,6 +54,8 @@ impl ToolchainPreset {
             ToolchainPreset::Python => "python",
             ToolchainPreset::Node => "node",
             ToolchainPreset::Go => "go",
+            #[cfg(target_os = "macos")]
+            ToolchainPreset::Xcode => "xcode",
         }
     }
 
@@ -161,7 +167,10 @@ pub fn parse_toolchains(
                 ErrorCode::InvalidConfig,
                 ErrorStage::Resolving,
                 Remediation::Configuration,
-                format!("unknown toolchain preset `{name}`; expected rust, python, node or go"),
+                format!(
+                    "unknown toolchain preset `{name}`, expected one of {}",
+                    ToolchainPreset::ALL.map(ToolchainPreset::as_str).join(", ")
+                ),
             )
             .with_key_path(key_path)
         })?;
@@ -258,6 +267,34 @@ pub fn resolve(presets: &[ToolchainPreset], ctx: &DiscoveryContext<'_>) -> Resol
 
     for &preset in &unique {
         match preset {
+            #[cfg(target_os = "macos")]
+            ToolchainPreset::Xcode => {
+                if let Some(contents) = xcode_contents(ctx) {
+                    let developer = contents.join("Developer");
+                    let tools = developer.join("Toolchains/XcodeDefault.xctoolchain/usr/bin");
+                    path_entries.extend([tools, developer.join("usr/bin")]);
+                    let sdk = developer.join("Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+                    env_bindings.extend(native_env("DEVELOPER_DIR", &developer));
+                    env_bindings.extend(native_env("SDKROOT", &sdk));
+                    env_bindings.push(scratch_env("CLANG_MODULE_CACHE_PATH", "clang-modules"));
+                    env_bindings.push(scratch_env("SWIFT_MODULECACHE_PATH", "swift-modules"));
+                    for name in ["GIT_CONFIG_NOSYSTEM", "GIT_ATTR_NOSYSTEM"] {
+                        env_bindings.push(EnvBinding {
+                            name: name.to_owned(),
+                            value: EnvValue::Native(NativeString::Text("1".to_owned())),
+                        });
+                    }
+                    // xcrun consults the system-wide license receipt when
+                    // locating XCTest. Never admit per-user preferences.
+                    let license = PathBuf::from("/Library/Preferences/com.apple.dt.Xcode.plist");
+                    if is_safe_ro_file(&license, ctx)
+                        && fs::symlink_metadata(&license).is_ok_and(|m| m.uid() == 0)
+                    {
+                        ro_set.insert(license);
+                    }
+                    ro_set.insert(contents);
+                }
+            }
             ToolchainPreset::Rust => {
                 discover_rust(ctx, &mut ro_set, &mut path_entries, &mut env_bindings);
             }
@@ -323,6 +360,41 @@ fn native_env(name: &str, value: &Path) -> Option<EnvBinding> {
         name: name.to_owned(),
         value: EnvValue::Native(native),
     })
+}
+
+/// A fixed, administrator-installed Xcode only. Never let a project, PATH
+/// or DEVELOPER_DIR direct a recursive grant at an arbitrary host directory.
+/// Swift's driver loads frameworks in Contents outside Developer.
+#[cfg(target_os = "macos")]
+fn xcode_contents(ctx: &DiscoveryContext<'_>) -> Option<PathBuf> {
+    let root = PathBuf::from("/Applications/Xcode.app/Contents");
+    for path in root.ancestors() {
+        let metadata = fs::symlink_metadata(path).ok()?;
+        let admin_apps = path == Path::new("/Applications") && metadata.gid() == 80;
+        if !metadata.is_dir()
+            || metadata.uid() != 0
+            || metadata.mode() & 0o002 != 0
+            || (!admin_apps && metadata.mode() & 0o020 != 0)
+        {
+            return None;
+        }
+    }
+    for other in [ctx.workspace, ctx.config_dir, ctx.data_dir] {
+        let other = fs::canonicalize(other).unwrap_or_else(|_| other.to_owned());
+        if root.starts_with(&other) || other.starts_with(&root) {
+            return None;
+        }
+    }
+    for item in [
+        "Developer/usr/bin/git",
+        "Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc",
+        "Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+    ] {
+        if !fs::canonicalize(root.join(item)).ok()?.starts_with(&root) {
+            return None;
+        }
+    }
+    Some(root)
 }
 
 fn discover_rust(
@@ -507,6 +579,8 @@ fn discover_python(
     path_entries: &mut Vec<PathBuf>,
     env_bindings: &mut Vec<EnvBinding>,
 ) {
+    #[cfg(target_os = "macos")]
+    let start = path_entries.len();
     for tool in ["python3", "uv", "pip3"] {
         if let Some((bin_dir, canonical_bin)) = find_on_path(tool, ctx.path_env) {
             if is_safe_ro_root(&bin_dir, ctx) {
@@ -530,6 +604,44 @@ fn discover_python(
             if let Ok(canon) = fs::canonicalize(&candidate)
                 && is_safe_ro_root(&canon, ctx)
             {
+                // On Mac, /usr/bin/python3 can be an Xcode selector stub.
+                // Prefer a usable managed interpreter over the stub when a
+                // real interpreter was not admitted from PATH.
+                #[cfg(target_os = "macos")]
+                if !path_entries[start..]
+                    .iter()
+                    .any(|d| d != Path::new("/usr/bin") && d.join("python3").is_file())
+                {
+                    let mut interpreters = fs::read_dir(&canon)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter_map(|entry| {
+                            let bin = entry.path().join("bin").canonicalize().ok()?;
+                            if !bin.starts_with(&canon)
+                                || !bin.join("python3").is_file()
+                                || !is_safe_ro_root(&bin, ctx)
+                            {
+                                return None;
+                            }
+                            let version = entry
+                                .file_name()
+                                .to_string_lossy()
+                                .trim_start_matches("cpython-")
+                                .split('-')
+                                .next()?
+                                .split('.')
+                                .map(str::parse::<u32>)
+                                .collect::<Result<Vec<_>, _>>()
+                                .ok()?;
+                            (version.first() == Some(&3)).then_some((version, bin))
+                        })
+                        .collect::<Vec<_>>();
+                    interpreters.sort();
+                    if let Some((_, bin)) = interpreters.pop() {
+                        path_entries.insert(start, bin);
+                    }
+                }
                 ro_set.insert(canon);
             }
         }

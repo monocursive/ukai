@@ -519,7 +519,7 @@ fn stage_one(
                 never_staged: true,
                 id: id.into(),
                 mode: mode.as_str().into(),
-                // Native macOS proves only attempt membership. Linux keeps
+                // The default is attempt membership. The strict launch narrows this before release. Linux keeps
                 // its rc.4 wire shape: the optional binary policy is not
                 // encoded here, and older readers reject a new field.
                 binding: (platform == Os::Macos).then(|| "attempt".to_owned()),
@@ -1253,7 +1253,7 @@ fn bind_digest(source: &Source) -> (Option<String>, Option<&'static str>) {
 /// bind by descriptor (§9.1: pin identity, verify at mount hand-off).
 #[derive(Clone)]
 pub struct VendorStateHandle {
-    /// The host path, for diagnostics only; the bind uses `fd`.
+    /// Linux binds by descriptor. macOS verifies this path against the pin.
     pub host_path: PathBuf,
     /// A directory descriptor of exactly the registered directory.
     pub fd: Arc<OwnedFd>,

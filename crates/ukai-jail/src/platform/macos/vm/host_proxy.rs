@@ -23,7 +23,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -34,10 +34,9 @@ use crate::proxy::{
     self, Budgets, ProxyConfig, ProxyHandle, ProxySink, ProxySummary, Resolver, SystemResolver,
 };
 use crate::records::{
-    AppliedNetwork, CoverageEntry, ErrorCode, ErrorStage, Event, JailError, Remediation,
-    SourceStatus,
+    AppliedNetwork, CoverageEntry, ErrorCode, ErrorStage, JailError, Remediation, SourceStatus,
 };
-use crate::trace::{Priority, SharedTrace};
+use crate::trace::SharedTrace;
 use crate::vault::{Secret, Vault};
 
 use super::protocol;
@@ -177,39 +176,8 @@ impl HostProxy {
                     format!("vm host vault initialization failed: {error}"),
                 )
             })?);
-            // Connections cross a dedicated per-attempt vsock tunnel rather
-            // than the Linux sealed bridge, so no `UKAIPID2` preamble precedes
-            // the HTTP/SOCKS5 bytes.
-            vault.origins.disable_preamble();
-            let monitor_trace = trace.clone();
-            let monitor_attempt = attempt_id.to_owned();
-            vault
-                .start_monitor(Arc::new(move |id, generation, transition| {
-                    let Some(trace) = &monitor_trace else {
-                        return true;
-                    };
-                    let mut event = Event::lifecycle_note(
-                        &monitor_attempt,
-                        0,
-                        SystemTime::now(),
-                        crate::platform::elapsed_since_start_ns(),
-                        transition,
-                    );
-                    event
-                        .fields
-                        .insert("kind".into(), Value::from("credential"));
-                    event.fields.insert("credential_id".into(), Value::from(id));
-                    event
-                        .fields
-                        .insert("uses_recorded".into(), Value::from(true));
-                    event
-                        .fields
-                        .insert("generation".into(), Value::from(generation));
-                    trace.lock().is_ok_and(|mut writer| {
-                        writer.write_event(&event, Priority::Normal).is_ok()
-                    })
-                }))
-                .map_err(|error| {
+            super::super::start_attempt_monitor(&vault, attempt_id, trace.clone()).map_err(
+                |error| {
                     let _ = std::fs::remove_file(&socket_path);
                     JailError::new(
                         ErrorCode::CredentialUnavailable,
@@ -217,7 +185,8 @@ impl HostProxy {
                         Remediation::Configuration,
                         format!("vm host vault monitor failed: {error}"),
                     )
-                })?;
+                },
+            )?;
             let ca = vault.ca_pem();
             let env = vault.environment();
             (Some(vault), Some(ca), env)

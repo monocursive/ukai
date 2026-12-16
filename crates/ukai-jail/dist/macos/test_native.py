@@ -1,5 +1,6 @@
 import copy
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import local
 import native
 import notarize
 
@@ -27,7 +29,7 @@ def fixture(root, release='0.1.0-native.1', payload=b'one'):
         'opt_level': '3', 'debug_assertions': False, 'inputs': 'sha256:' + 'b' * 64,
         'rustc': 'rustc 1.98.1 (fixture)'}}
     provenance = {'source_revision': revision, 'build': build, 'toolchain': '1.98.1',
-                  'release': release, 'build_number': 1, 'native_execution': 'disabled-by-default'}
+                  'release': release, 'build_number': 1, 'native_execution': 'preview'}
     (app / native.EXECUTABLE).write_bytes(struct.pack('<II', 0xfeedfacf, 0x0100000c) + payload)
     (app / native.EXECUTABLE).chmod(0o755)
     (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(native.info_plist(release, 1)))
@@ -46,6 +48,33 @@ def profile():
                 native.ENTITLEMENT: True,
                 'com.apple.application-identifier': 'TEAMID1234.' + native.BUNDLE_ID,
                 'com.apple.developer.team-identifier': 'TEAMID1234'}}
+
+
+class DevelopmentSigningTests(unittest.TestCase):
+    def setUp(self):
+        self.data = profile()
+        del self.data['ProvisionsAllDevices']
+        self.data.update(DeveloperCertificates=[b'development'], ProvisionedDevices=['test-mac'])
+        self.identity = hashlib.sha1(b'development').hexdigest().upper()
+
+    def test_only_the_expected_entitlements_are_claimed(self):
+        self.data['Entitlements']['com.apple.security.get-task-allow'] = True
+        self.assertEqual(local.development_claim(self.data, self.identity), profile()['Entitlements'])
+        with self.assertRaises(native.Refused):
+            native.profile_entitlements(self.data)
+
+    def test_reject_wrong_profile_or_certificate(self):
+        for update in [{'ExpirationDate': datetime.datetime(2000, 1, 1)},
+                       {'ProvisionedDevices': []}, {'ProvisionsAllDevices': True},
+                       {'DeveloperCertificates': [b'other']}, {'TeamIdentifier': ['OTHERTEAM1']}]:
+            with self.subTest(update=update), self.assertRaises(native.Refused):
+                local.development_claim(self.data | update, self.identity)
+
+    def test_reject_missing_capability_or_wildcard_app(self):
+        for update in [{native.ENTITLEMENT: False}, {'com.apple.application-identifier': 'TEAMID1234.*'}]:
+            with self.subTest(update=update), self.assertRaises(native.Refused):
+                local.development_claim(self.data | {'Entitlements': self.data['Entitlements'] | update},
+                                        self.identity)
 
 
 class NativeTests(unittest.TestCase):

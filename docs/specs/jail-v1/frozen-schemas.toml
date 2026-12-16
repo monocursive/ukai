@@ -252,6 +252,16 @@
 #   `in_place` so existing policy digests stay identical) and the
 #   `workspace_isolation` capability requirement for `--isolate` CoW overlayfs.
 #   Every previously valid record remains valid; no shared field changed meaning.
+# - 2026-12-16 added optional strict_proxy and OpenCode server and client
+#   parameters to policy-snapshot/1. Omission preserves historical policy bytes.
+# - 2026-12-16 added opt-in strict_vault, fixed tool grants and first_agent_exec
+#   native vault binding, including the semantic corpus. Historical defaults are unchanged.
+# - 2026-12-16 added optional native development grants and vault limits.
+# - 2026-12-16 added optional filesystem.build_exec to policy-snapshot/1.
+#   Only true on macOS with managed scratch is valid. Omission preserves
+#   the previous digest and grants no execution in private build output.
+# - 2026-12-16 added optional offline agent shell, shell toolchain and signed
+#   Codex preferences grants. All are absent in historical snapshots.
 schema = "ukai.jail.frozen-schemas/1"
 milestone = "milestone-1"
 
@@ -274,14 +284,14 @@ sha256 = "fa0ef7a7304567e7d91feb13492035cdedc8448f4d225e42e983d13dc71ab57e"
 file = "jail-receipt.schema.json"
 id = "urn:ukai:schema:jail-receipt:1"
 identifier = "ukai.jail.receipt/1"
-sha256 = "689c6da3bf45eac878c951daf09375c55f5914cc0128f7ed49a0ee5bc3784b43"
+sha256 = "8187b7edd16ec3332768304f73f08b9992790918cd3fee8bfcb842d299c1bf12"
 
 # §6.3, canonicalization.md: the canonical policy snapshot
 [[frozen]]
 file = "policy-snapshot.schema.json"
 id = "urn:ukai:schema:jail-policy-snapshot:1"
 identifier = "ukai.jail.policy-snapshot/1"
-sha256 = "ede936aa62a9ca757fe6657a5f4ea101ddd2ce880546944d51af2423b7162b55"
+sha256 = "15b1d07282d45ae2d13845bfd7b57cb743aff7e857ee3a50a713f39a3f8315fa"
 
 # §8.2: the managed gate release frame
 [[frozen]]
@@ -357,7 +367,7 @@ sha256 = "fdd7b9d4054192056c9de703fd9d78fec8f98e16543f9e354f358cb417b65581"
 [[frozen_artifact]]
 file = "fixtures/semantic-cases.json"
 identifiers = ["ukai.jail.receipt/1", "ukai.event/1", "ukai.jail.control/1"]
-sha256 = "80813b00687e0a131a083df0f98a25dfc2aff2dcdba974a0436d80b54478ba31"
+sha256 = "48c8111bb184abc36c1e8bb23e0740df5753a4509834eeefef945949e695dbed"
 
 # J16 (jail-macos.md §4.8): hand-written illustrative native receipt,
 # not product output or live evidence; aligned to the development producer shape.

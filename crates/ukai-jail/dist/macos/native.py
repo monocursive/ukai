@@ -20,7 +20,8 @@ import tomllib
 BUNDLE_ID = 'com.monocursive.ouroboros.jail'
 ENTITLEMENT = 'com.apple.developer.endpoint-security.client'
 APP = 'Ukai.app'
-EXECUTABLE = 'Contents/MacOS/ukai-jail'
+EXECUTABLE = 'Contents/MacOS/ukai'
+TEAM = '64SGQ348QJ'
 PROVENANCE = 'Contents/Resources/provenance.json'
 SCHEMA = 'ukai.macos.package/1'
 HERE = Path(__file__).resolve().parent
@@ -43,7 +44,7 @@ def execute(argv, **kwargs):
 
 
 def environment():
-    # In particular, never enable UKAI_JAIL_MACOS_NATIVE for a version check.
+    # Do not expose caller credentials or policy overrides to a version check.
     return {name: os.environ[name] for name in ('HOME', 'PATH', 'TMPDIR') if name in os.environ}
 
 
@@ -149,7 +150,7 @@ def check_build(report, revision, inputs, pin):
 def info_plist(release, number):
     require(VERSION.fullmatch(release) is not None and 1 <= number <= 9999,
             'Expected a semantic candidate version and build number in 1..9999')
-    return {'CFBundleIdentifier': BUNDLE_ID, 'CFBundleExecutable': 'ukai-jail',
+    return {'CFBundleIdentifier': BUNDLE_ID, 'CFBundleExecutable': Path(EXECUTABLE).name,
             'CFBundleName': 'Ukai', 'CFBundleDisplayName': 'Ukai', 'CFBundlePackageType': 'APPL',
             'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleVersion': str(number),
             'CFBundleShortVersionString': release.split('-')[0], 'UkaiReleaseVersion': release,
@@ -179,7 +180,7 @@ def stage(binary, repo, out, release, number):
     check_build(report, revision, inputs, pin)
     require(read_regular(binary) == raw, 'Binary changed while its version was checked')
     provenance = {'source_revision': revision, 'build': report, 'toolchain': pin, 'release': release,
-                  'build_number': number, 'native_execution': 'disabled-by-default',
+                  'build_number': number, 'native_execution': 'preview',
                   'qualification': 'none; NC02/K104 and native workflows remain unsupported'}
     plist = info_plist(release, number)
     licenses = license_notices(repo, revision)
@@ -220,7 +221,7 @@ def load_package(root):
             'Invalid recorded source/toolchain digest')
     check_build(provenance['build'], provenance['source_revision'],
                 provenance['build']['build']['inputs'], provenance['toolchain'])
-    require(provenance.get('native_execution') == 'disabled-by-default', 'Unexpected native execution claim')
+    require(provenance.get('native_execution') == 'preview', 'Unexpected native execution claim')
     require(plistlib.loads(read_regular(app / 'Contents/Info.plist')) == info_plist(
         provenance['release'], provenance['build_number']), 'Unexpected bundle identity or layout')
     expected = {EXECUTABLE, PROVENANCE, 'Contents/Info.plist', 'Contents/Resources/LICENSES.txt'}

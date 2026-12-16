@@ -2425,6 +2425,7 @@ fn carried_launch(launch: Option<&LaunchSnapshot>) -> Result<(), NotCarried> {
 /// carries it; the first difference is the refusal.
 fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(), NotCarried> {
     let PolicySnapshot {
+        development,
         commands,
         schema,
         profile,
@@ -2440,6 +2441,11 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
         terminal,
         lifetime_boundary,
     } = host;
+    carried(
+        "development",
+        development.is_empty(),
+        "developer grants require native macOS",
+    )?;
     carried(
         "terminal",
         *terminal == expected.terminal,
@@ -2482,6 +2488,7 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
         "only clean workspace-relative working directories cross into the guest",
     )?;
     let FilesystemSnapshot {
+        build_exec,
         read_write,
         read_only,
         deny_read,
@@ -2489,6 +2496,11 @@ fn compare_carried(host: &PolicySnapshot, expected: &PolicySnapshot) -> Result<(
         protected_coverage,
         workspace_mode,
     } = filesystem;
+    carried(
+        "filesystem.build_exec",
+        !*build_exec,
+        "build execution requires native macOS",
+    )?;
     let baseline_only = "only workspace-relative narrowings and baseline roots cross to the guest";
     carried(
         "filesystem.workspace_mode",

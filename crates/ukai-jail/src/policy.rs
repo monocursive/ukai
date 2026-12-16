@@ -335,6 +335,9 @@ impl WorkspaceMode {
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FilesystemSnapshot {
+    /// Allow execution in the private macOS build output tree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub build_exec: bool,
     /// Effective writable references.
     pub read_write: Vec<PathRef>,
     /// Effective visible-but-read-only references.
@@ -590,6 +593,12 @@ pub struct LaunchSnapshot {
 /// (canonicalization.md).
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct PolicySnapshot {
+    /// Explicit native development exceptions, included in the policy digest.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::workflow::Development::is_empty"
+    )]
+    pub development: crate::workflow::Development,
     /// Optional operator argv accident filters.
     #[serde(skip_serializing_if = "crate::commands::Rules::is_empty")]
     pub commands: crate::commands::Rules,
@@ -2142,6 +2151,7 @@ fn build_snapshot(
         .filter(|canonical| !explicit.contains(canonical))
         .collect();
     Ok(PolicySnapshot {
+        development: Default::default(),
         commands: crate::commands::Rules::default(),
         schema: SCHEMA_POLICY_SNAPSHOT.to_owned(),
         profile: inputs.base_profile,
@@ -2154,6 +2164,7 @@ fn build_snapshot(
             cwd: root_cwd(),
         },
         filesystem: FilesystemSnapshot {
+            build_exec: false,
             read_write: authority.read_write.clone(),
             read_only: authority.read_only.clone(),
             deny_read: authority.deny_read.clone(),

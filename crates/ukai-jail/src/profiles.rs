@@ -76,8 +76,7 @@ pub const CONTAINED_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 #[must_use]
 pub fn baseline(profile: ProfileName, platform: Os, lookup: &EnvLookup) -> ProfileBaseline {
     let runtime_roots: Vec<PathRef> = match platform {
-        // macOS execution is unsupported in this milestone (§3.2), so no native
-        // runtime root is claimed for it. An empty list is the honest baseline.
+        // The native Seatbelt template adds the system runtime roots itself.
         Os::Macos => Vec::new(),
         Os::Linux => LINUX_RUNTIME_ROOTS
             .iter()
@@ -97,19 +96,26 @@ pub fn baseline(profile: ProfileName, platform: Os, lookup: &EnvLookup) -> Profi
         path: NativeString::Text(String::new()),
     };
 
-    // Default to chokepoint observation (`off`): kernel containment, proxy
+    // Linux defaults to chokepoint observation (`off`): kernel containment, proxy
     // network/vault telemetry, cgroup ceilings, and verified process-tree death
     // remain enforced at near-zero overhead. Pass `--trace` / `--observe on`
     // (or `learn` / `[jail.commands]`) for ptrace closed-set syscall tracing.
     let observation = ObservationSnapshot {
         learning: false,
-        mode: ObserveMode::Off,
+        mode: if platform == Os::Macos {
+            ObserveMode::On
+        } else {
+            ObserveMode::Off
+        },
         evidence: EvidenceMode::Strict,
     };
 
     match profile {
         ProfileName::Agent => ProfileBaseline {
-            read_write: vec![workspace_root, scratch_root, vendor_root],
+            read_write: match platform {
+                Os::Linux => vec![workspace_root, scratch_root, vendor_root],
+                Os::Macos => vec![workspace_root, scratch_root],
+            },
             read_only: runtime_roots,
             deny_read: Vec::new(),
             // Audit 2026-10-08 M5: `.git` stays writable so commits work,
@@ -134,7 +140,7 @@ pub fn baseline(profile: ProfileName, platform: Os, lookup: &EnvLookup) -> Profi
                 cpu: None,
             },
             observation,
-            environment: contained_environment(lookup),
+            environment: contained_environment(platform, lookup),
         },
         ProfileName::Tool => ProfileBaseline {
             read_write: vec![workspace_root, scratch_root],
@@ -157,7 +163,7 @@ pub fn baseline(profile: ProfileName, platform: Os, lookup: &EnvLookup) -> Profi
                 cpu: None,
             },
             observation,
-            environment: contained_environment(lookup),
+            environment: contained_environment(platform, lookup),
         },
         ProfileName::Build => ProfileBaseline {
             read_write: vec![scratch_root],
@@ -184,7 +190,7 @@ pub fn baseline(profile: ProfileName, platform: Os, lookup: &EnvLookup) -> Profi
                 cpu: None,
             },
             observation,
-            environment: contained_environment(lookup),
+            environment: contained_environment(platform, lookup),
         },
     }
 }
@@ -207,10 +213,16 @@ fn preferred(requested: &str, value: u64) -> Ceiling {
 
 /// The contained environment: an empty environment plus the admitted names that
 /// the operator's environment actually defines, plus the generated `TMPDIR`.
-fn contained_environment(lookup: &EnvLookup) -> crate::policy::EnvironmentSnapshot {
+fn contained_environment(platform: Os, lookup: &EnvLookup) -> crate::policy::EnvironmentSnapshot {
     let mut bindings = vec![EnvBinding {
         name: PATH_NAME.to_owned(),
-        value: EnvValue::Native(NativeString::Text(CONTAINED_PATH.to_owned())),
+        value: EnvValue::Native(NativeString::Text(
+            match platform {
+                Os::Linux => CONTAINED_PATH,
+                Os::Macos => "/usr/bin:/bin:/usr/sbin:/sbin",
+            }
+            .to_owned(),
+        )),
     }];
     for name in CONTAINED_ENVIRONMENT_NAMES {
         if let Some(value) = lookup(name)
@@ -278,7 +290,7 @@ mod tests {
         let baseline = baseline(ProfileName::Tool, Os::Macos, &empty);
         assert!(
             baseline.read_only.is_empty(),
-            "no macOS mount plan is established by this milestone"
+            "Seatbelt supplies native runtime roots"
         );
     }
 

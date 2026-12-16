@@ -106,7 +106,7 @@ impl Policy {
     }
 }
 
-fn validate_path(path: &str) -> Result<(), String> {
+pub(crate) fn validate_path(path: &str) -> Result<(), String> {
     if !path.starts_with('/')
         || path.contains("//")
         || path.len() > 4096
@@ -137,7 +137,7 @@ impl Header {
         Ok(())
     }
 }
-fn origin(value: &str) -> Result<(&str, Destination), String> {
+pub(crate) fn origin(value: &str) -> Result<(&str, Destination), String> {
     let (scheme, authority) = value
         .split_once("://")
         .ok_or("vault hosts must be exact http:// or https:// origins")?;
@@ -287,6 +287,11 @@ impl Secret {
 }
 
 pub struct Vault {
+    strict_agent: bool,
+    strict_proxy: bool,
+    limits: crate::workflow::VaultLimits,
+    started: std::time::Instant,
+    injections: std::sync::atomic::AtomicU64,
     attempt: String,
     secrets: Vec<Arc<Secret>>,
     ca: rcgen::CertifiedIssuer<'static, rcgen::KeyPair>,
@@ -296,6 +301,41 @@ pub struct Vault {
     monitor: lifecycle::Monitor,
 }
 impl Vault {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn strict_proxy(&self) -> bool {
+        self.strict_proxy
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_strict_agent(mut self, dev: &crate::workflow::Development) -> Self {
+        self.strict_agent = dev.strict_vault;
+        self.strict_proxy = dev.strict_proxy;
+        self
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_limits(mut self, limits: crate::workflow::VaultLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    fn reserve(&self) -> Result<(), crate::proxy::Reason> {
+        use crate::proxy::Reason;
+        use std::sync::atomic::Ordering::Relaxed;
+        if self
+            .limits
+            .vault_ttl
+            .is_some_and(|n| self.started.elapsed().as_secs() >= n)
+        {
+            return Err(Reason::CredentialRevoked);
+        }
+        self.injections
+            .fetch_update(Relaxed, Relaxed, |n| {
+                (n < self.limits.vault_uses.unwrap_or(u64::MAX)).then(|| n + 1)
+            })
+            .map(|_| ())
+            .map_err(|_| Reason::CredentialUnavailable)
+    }
+
     // Only the Linux `agent` boundary starts a vault and binds its CA, so
     // elsewhere these three serve the unit tests alone.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -325,6 +365,11 @@ impl Vault {
         client.alpn_protocols = vec![b"http/1.1".to_vec()];
         let monitor = lifecycle::Monitor::new(secrets.clone());
         Ok(Self {
+            limits: Default::default(),
+            strict_agent: false,
+            strict_proxy: false,
+            started: std::time::Instant::now(),
+            injections: 0.into(),
             attempt: attempt.into(),
             secrets,
             ca,
@@ -339,17 +384,21 @@ impl Vault {
     }
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn has_process_bindings(&self) -> bool {
-        self.secrets
-            .iter()
-            .any(|secret| !secret.policy.binaries.is_empty())
+        cfg!(target_os = "linux")
+            && self
+                .secrets
+                .iter()
+                .any(|secret| !secret.policy.binaries.is_empty())
     }
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn details(&self) -> serde_json::Value {
         serde_json::json!({
+            "attempt_limits": self.limits,
+            "injections_reserved":self.injections.load(std::sync::atomic::Ordering::Relaxed),
             "source_lifecycle":"private_nofollow_live_file",
             "lease_poll_ms":lifecycle::LEASE_POLL_MS,
-            "process_binding":"kernel_connection_initiator_executable",
-            "peer_authority":"mediator_connect_for_pinned_sealed_bridge",
+            "process_binding": if self.strict_agent {"first_agent_exec"} else if cfg!(target_os = "macos") { "attempt" } else { "kernel_connection_initiator_executable" },
+            "peer_authority": if self.strict_proxy {"pinned_agent_tcp_socket"} else if self.strict_agent {"local_peertoken"} else if cfg!(target_os = "macos") { "attempt_transport" } else { "mediator_connect_for_pinned_sealed_bridge" },
             "path_binding":"exact_or_unescaped_segment_prefix",
             "tls_websocket":"verified_rfc6455_upgrade",
             "refresh":"bounded_oauth2_persist_before_publish_no_uncertain_retry",
@@ -370,7 +419,10 @@ impl Vault {
             .collect()
     }
     fn placeholder(&self, secret: &Secret) -> String {
-        format!("vault:{}:{}", self.attempt, secret.id)
+        Self::placeholder_for(&self.attempt, secret)
+    }
+    pub(crate) fn placeholder_for(attempt: &str, secret: &Secret) -> String {
+        format!("vault:{attempt}:{}", secret.id)
     }
     /// Substitutes the request's placeholders for a connection `initiator`
     /// started. A placeholder is eligible exactly where its secret declares:
@@ -424,6 +476,26 @@ impl Vault {
             let Some((secret, emitted_name)) = matched else {
                 return Err(Reason::CredentialPlacementDenied);
             };
+            if !self.limits.vault_origin.is_empty()
+                && !self.limits.vault_origin.iter().any(|s| {
+                    origin(s)
+                        .is_ok_and(|(protocol, d)| protocol == scheme && d == request.destination)
+                })
+            {
+                return Err(Reason::OriginMismatch);
+            }
+            if !self.limits.vault_path.is_empty() {
+                let path = request.path().ok_or(Reason::CredentialPathDenied)?;
+                validate_path(path).map_err(|_| Reason::CredentialPathDenied)?;
+                if !self
+                    .limits
+                    .vault_path
+                    .iter()
+                    .any(|s| s == path || s.ends_with('/') && path.starts_with(s))
+                {
+                    return Err(Reason::CredentialPathDenied);
+                }
+            }
             if !secret.policy.permits(scheme, &request.destination) {
                 return Err(Reason::OriginMismatch);
             }
@@ -452,6 +524,7 @@ impl Vault {
                     initiator.check(&secret.executables)?;
                 }
             }
+            self.reserve()?;
             let (value, generation) = secret.runtime.current()?;
             lease.add(Arc::clone(secret), generation);
             out.extend_from_slice(&emitted_name);
@@ -569,6 +642,31 @@ mod tests {
     fn vault_of(policy: Policy, value: &[u8]) -> Vault {
         let secret = Secret::new("api".into(), policy, value.to_vec()).unwrap();
         Vault::new("test-attempt", vec![Arc::new(secret)]).unwrap()
+    }
+    #[test]
+    fn concurrent_consumers_share_one_attempt_budget() {
+        let mut vault = vault_of(policy(&["https://api.example.com"]), b"test-token");
+        vault.limits.vault_uses = Some(3);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..12)
+                .map(|_| scope.spawn(|| vault.reserve().is_ok()))
+                .collect();
+            assert_eq!(
+                workers
+                    .into_iter()
+                    .map(|h| h.join().unwrap())
+                    .filter(|ok| *ok)
+                    .count(),
+                3
+            );
+        });
+        vault.limits.vault_uses = None;
+        vault.limits.vault_ttl = Some(1);
+        vault.started -= std::time::Duration::from_secs(2);
+        assert!(matches!(
+            vault.reserve(),
+            Err(crate::proxy::Reason::CredentialRevoked)
+        ));
     }
     /// J12 adversarial review: the placeholder is bound under the policy's
     /// `env`, and under `UKAI_VAULT_<ID>` only without one. Kills:

@@ -134,11 +134,10 @@ clauses and the public Linux release gates remain unchanged.
 
 ## Phase 3 warm microVM architecture (`dev`)
 
-On `dev`, `ukai-jail` on macOS automatically selects the warm microVM whenever
-a prepared VM installation is present under `~/.local/share/ukai-vm` (or
-`UKAI_VM_HOME`), without requiring `--vm` (`--vm` remains accepted as an
-explicit override; inspect or stop the warm service with `ukai-jail vm status`
-and `ukai-jail vm stop`):
+Source builds on macOS default to native execution even with a guest installed.
+Use `ukai doctor --vm`, `ukai explain --vm` and `ukai run --vm` for a prepared
+Linux guest under `~/.local/share/ukai-vm` or `UKAI_VM_HOME`. Inspect or stop
+the warm service with `ukai vm status` and `ukai vm stop`.
 
 - **Host-side credential vault & egress proxy over vsock port `1025`:** When
   the guest session advertises `ukai.vm.host-vault-proxy/1`, the macOS host

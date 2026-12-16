@@ -2,10 +2,166 @@
 
 This is maintainer packaging and installation tooling, requiring Python 3.11+
 and Apple Silicon macOS 27+. It is **not a supported native release**. An unsigned
-stage proves layout and build provenance only. Native execution stays disabled
-by default; native credential, vault and vendor staging remain unsupported.
+stage proves layout and build provenance only. Native execution is the default
+on macOS and requires a signed, entitled executable. The native proxy
+vault defaults to attempt-wide credentials. Single-process clients can use
+the strict Unix adapter or opt in to the strict HTTP proxy.
+File credentials and operator-defined executable
+bindings refuse. See the [native guide](../../../../docs/guide.md#native-macos-preview).
 NC02, K104 and protected-host workflow acceptance are not satisfied by packaging.
 The separate warm-VM product and its K108–K113 gates are unchanged.
+
+## Local development build
+
+Use a Mac with SIP enabled, an Apple Development signing identity and a
+development provisioning profile for this Mac. The profile must authorize
+`com.apple.developer.endpoint-security.client` for the explicit App ID
+`com.monocursive.ouroboros.jail`. See Apple's [managed capabilities guide](https://developer.apple.com/help/account/reference/provisioning-with-managed-capabilities/).
+Keep the profile and signed bundle outside the checkout.
+
+From the repository root, set `PROFILE` to the profile path and `IDENTITY` to
+the SHA-1 fingerprint of the matching Apple Development certificate. Use
+`security find-identity -v -p codesigning` to see the available identities.
+Choose a private parent directory and a new app path. The signing helper
+refuses to overwrite a bundle.
+
+```sh
+export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+cargo +1.98.1 build --locked -p ukai --bin ukai
+mkdir -p -m 700 "$HOME/Library/Developer/Ukai"
+app="$HOME/Library/Developer/Ukai/Ukai.app"
+python3 -B crates/ukai-jail/dist/macos/local.py --identity "$IDENTITY" \
+  --profile "$PROFILE" --out "$app"
+python3 -B crates/ukai-jail/dist/macos/smoke.py --app "$app" --xcode
+"$app/Contents/MacOS/ukai" doctor --profile agent
+```
+
+Omit `--xcode` to skip Git, Clang, Swift and SwiftPM if Xcode isn't in
+`/Applications/Xcode.app`. The smoke checks use disposable files, a fresh
+configuration, a random synthetic token and a loopback-only collector.
+The commands above package the debug `ukai` binary.
+It has no installer, distribution manifest or notarization. The candidate
+workflow below uses a separate release build of `ukai-jail`.
+
+For an optimized local preview, add `--release` to **both** the Cargo build
+and the `local.py` command above. Verify the signed app before using it.
+
+```sh
+codesign --verify --strict "$app"
+"$app/Contents/MacOS/ukai" version
+```
+
+This preview supports [Claude Code and OpenCode](../../../../docs/guide.md#offline-shell-for-claude-code-and-opencode).
+It removes the bootstrap port for every workload. The
+[Codex launch profile is unavailable](../../../../docs/guide.md#codex-on-macos)
+on native macOS. Use the two clients as installed, without additional
+signing, key enrollment or source changes.
+
+## Native security checks and recovery
+
+For the [strict vault](../../../../docs/guide.md#strict-vault-and-credential-free-tools),
+run the signed integration fixture with a Python interpreter admitted by
+the Python toolchain and Node on PATH. Two concurrent agents and their
+tool children check access to both sets of sockets. The test uses a local
+HTTP collector, synthetic credentials and private projects. It checks
+workload PIDs independently of Ukai's receipts.
+The optional `--launchd` flag loads one temporary per-user job with a unique
+label and removes it after the check.
+
+```sh
+python3 -B crates/ukai-jail/dist/macos/hardening.py --app "$app" \
+  --python "$python" --repeat 5 --launchd
+```
+
+The local coding example uses a trusted GGUF file and `llama-server`
+on PATH. It starts a CPU-only loopback endpoint with a disposable login,
+requests one change, then asks a separate Node tool to run seven tests.
+It does not download weights or use an external provider. Results depend
+on the model. The recorded run used Qwen3 4B Instruct.
+
+```sh
+python3 -B crates/ukai-jail/dist/macos/local_agent.py --app "$app" --python "$python" --model "$model"
+```
+
+To exercise the [strict HTTP proxy](../../../../docs/guide.md#strict-proxy-for-stock-mac-agents)
+with the installed CLIs, put `claude`, `opencode`, Node and `llama-server`
+on PATH. Use a trusted local GGUF for `$model`. The fixture runs two repairs
+per CLI and stages each answer in a fresh offline tool sandbox. Add
+`--agent claude` or `--agent opencode` to select one client.
+
+```sh
+python3 -B crates/ukai-jail/dist/macos/stock_agents.py --app "$app" --model "$model"
+python3 -B crates/ukai-jail/dist/macos/stock_agents.py --app "$app" --model "$model" --write-files
+```
+
+The second invocation requires the client to create exactly one private
+file with its own file tools. The tests run on the exact bytes of that file.
+
+For the [native preview checks](../../../../docs/benchmarks/jail/native-preview-2026-12-16.md),
+use the same local build, CLI binaries, Node, GGUF and admitted Python.
+The first fixture translates tool namespaces for the local model. The
+second verifies that native Codex launches and the retired options refuse,
+then tests cleanup after stopping its own shell broker. Set `$python` to
+the interpreter for the sandboxed client. The recorded run used a
+uv-managed CPython 3.13.13.
+
+```sh
+python3 -B crates/ukai-jail/dist/macos/shell_agents.py --app "$app" --model "$model"
+python3 -B crates/ukai-jail/dist/macos/shell_security.py --app "$app" --python "$python"
+```
+
+For the [hosted checks](../../../../docs/benchmarks/jail/native-hosted-agents-2026-12-16.md),
+use the separate `hosted_agents.py` fixture. Each invocation can spend API
+credits. It requires `--allow-paid` and uses only a generated inventory
+project. No hosted calls are part of unit tests.
+
+The optional login job is a **reconciler**. It verifies recorded drains and
+reports unresolved attempts through the CLI. Its launch configuration has
+no privileged helper, PID signals, automatic abandonment or VM. It targets
+the default data directory for this user. To opt in, inspect or remove it,
+run the corresponding command from the repo root.
+
+```sh
+python3 -B crates/ukai-jail/dist/macos/watchdog.py install --app "$app"
+python3 -B crates/ukai-jail/dist/macos/watchdog.py status
+python3 -B crates/ukai-jail/dist/macos/watchdog.py uninstall --app "$app"
+```
+
+See [native tests on macOS 27.2.1](../../../../docs/benchmarks/jail/native-hardening-2026-12-16.md)
+for the scope of the checks.
+
+## Local development integrations
+
+Run the offline developer checks after signing. The checks require Node
+and npm on `PATH`. They use a temporary project and private configuration.
+
+```sh
+python3 -B crates/ukai-jail/dist/macos/workflows.py --app "$app"
+```
+
+Build the companion next to the development app. It has no Endpoint
+Security entitlement. It invokes only the neighboring CLI and never reads
+credential values. Open it manually, and enable notifications from the menu
+if desired. Notifications summarize completed runs and refusals. Permission
+decisions happen in the foreground CLI.
+
+```sh
+UKAI_MENU_IDENTITY="$IDENTITY" crates/ukai-jail/dist/macos/menu/build.sh "$(dirname "$app")"
+"$(dirname "$app")/Ukai Menu.app/Contents/MacOS/UkaiMenu" --check
+open "$(dirname "$app")/Ukai Menu.app"
+```
+
+Build a local extension archive without downloading tooling. In VS Code or
+Cursor, choose **Extensions → Install from VSIX** and select the new file.
+Open a trusted local project and search the command palette for **Ukai**.
+The extension launches a process task with an argument array. It defaults
+to the development app path above. To choose another trusted CLI, set
+`ukai.executable` to an absolute path in User Settings. Workspace settings
+cannot override it. These packaging commands require fresh output paths.
+
+```sh
+python3 -B crates/ukai-jail/dist/editor/package.py "$(dirname "$app")/ukai-0.2.0.vsix"
+```
 
 ## Stage without signing
 
@@ -45,7 +201,7 @@ binds every bundle file's bytes/mode and always says `qualified=false` and
 `published=false`. It is a local integrity record, not authenticated distribution
 metadata. Do not install an untrusted package or trust its bundled Python tools.
 
-## Sign only after Apple approves the matching profile
+## Sign a distribution candidate
 
 No signing identity or profile is inferred from local accounts. Supply a
 Developer ID Application identity and a Developer ID provisioning profile for
@@ -62,8 +218,8 @@ The signing command embeds `Contents/embedded.provisionprofile`, signs the app
 with hardened runtime and a secure timestamp, then checks the Apple-anchored
 Developer ID certificate requirements and exact entitlements. Decoding a profile
 is **only metadata preflight**: the signed binary must also execute `version
---json` under macOS's normal restricted-entitlement/profile validation, with no
-development gate in its environment. Failure leaves diagnostic bytes but no valid
+--json` under macOS's normal restricted-entitlement/profile validation.
+Failure leaves diagnostic bytes but no valid
 package manifest. A fabricated decoded plist cannot satisfy these Apple checks.
 Signing and signature validation first require standard enabled SIP, refusing
 disabled, custom or unrecognized status. This is a bounded prerequisite for the
@@ -91,8 +247,8 @@ python3 native.py validate --package /path/to/new/stapled --distribution
 
 Apple's accepted receipt is bound to the submitted package. Stapling and final
 Apple distribution checks operate on the actual copied bundle; the JSON receipt
-does not confer trust. No notarization or signing has been exercised with an
-approved Ukai ES profile yet. A consumer download/archive and its quarantine
+does not confer trust. Local development signing does not verify the Developer
+ID distribution path. A consumer download/archive and its quarantine
 behavior still need release qualification on a normally protected clean Mac.
 
 ## Per-user installation and recovery
@@ -111,7 +267,7 @@ The installer places the real app in `~/Applications/Ukai.app` and links
 shell startup files are not edited. Normal installation requires actual Developer
 ID and stapled Apple distribution validation on the staged copy. The explicit
 unsigned option accepts only an unsigned candidate, and implies no runtime
-authorization. The installer never enables `UKAI_JAIL_MACOS_NATIVE=dev`.
+authorization.
 
 A persistent per-user advisory lock serializes install, remove and recovery.
 Directories, bundle contents and managed records are checked before changes;

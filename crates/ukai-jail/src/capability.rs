@@ -247,10 +247,11 @@ pub fn requirements(snapshot: &PolicySnapshot) -> Vec<Requirement> {
     }
     // A launch profile that declares credentials needs them
     // staged, and a platform that cannot stage them must refuse, not skip.
-    if snapshot
-        .launch
-        .as_ref()
-        .is_some_and(|launch| !launch.credentials.is_empty())
+    if (snapshot.platform == crate::records::Os::Macos && snapshot.roots.vendor_state.is_some())
+        || snapshot
+            .launch
+            .as_ref()
+            .is_some_and(|launch| !launch.credentials.is_empty())
     {
         out.push(Requirement::CredentialStaging);
     }
@@ -286,8 +287,23 @@ pub const REASON_ES_TOO_MANY_CLIENTS: &str = "es_too_many_clients";
 
 /// A build-time limitation can be reported by explain without probing the host.
 #[must_use]
-pub fn build_unavailability(_requirement: Requirement) -> Option<&'static str> {
-    None
+pub fn build_unavailability(
+    platform: crate::records::Os,
+    requirement: Requirement,
+) -> Option<&'static str> {
+    if platform == crate::records::Os::Macos
+        && cfg!(all(target_os = "macos", ukai_es_sdk_absent))
+        && matches!(
+            requirement,
+            Requirement::TreeTermination
+                | Requirement::ClosedSetObservation
+                | Requirement::Limit(LimitKey::Wall)
+        )
+    {
+        Some(REASON_ES_SDK_ABSENT)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

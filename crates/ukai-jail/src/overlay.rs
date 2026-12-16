@@ -145,6 +145,9 @@ pub struct OverlayManifest {
     pub deleted: usize,
     /// All recorded changes, sorted by path.
     pub changes: Vec<OverlayChange>,
+    /// Changes already applied in an earlier selective apply. The patch is historical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_paths: Vec<String>,
     /// Paths blocked from automatic apply (`.git/**`, `.ukai/**`).
     pub blocked_paths: Vec<String>,
     /// Sensitive paths requiring `--allow-sensitive` on `apply`.
@@ -241,13 +244,40 @@ pub fn cleanup_overlay_dir(attempt_dir: &Path) {
 /// host checkout.
 #[must_use]
 pub fn is_blocked_path(rel: &str) -> bool {
-    rel == ".git" || rel.starts_with(".git/") || rel == ".ukai" || rel.starts_with(".ukai/")
+    rel.split('/')
+        .next()
+        .is_some_and(|root| root.eq_ignore_ascii_case(".git") || root.eq_ignore_ascii_case(".ukai"))
 }
 
 /// Classifies whether a workspace-relative path triggers the sensitive-path
 /// guard on `apply` (requiring `--allow-sensitive`).
 #[must_use]
 pub fn is_sensitive_path(rel: &str, escaping_symlink: bool) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    if lower.split('/').any(|p| {
+        matches!(
+            p,
+            "node_modules"
+                | ".venv"
+                | ".git"
+                | ".ukai"
+                | ".vscode"
+                | ".husky"
+                | ".idea"
+                | ".github"
+                | ".npmrc"
+                | ".pypirc"
+                | "package.json"
+                | "cargo.toml"
+                | "makefile"
+                | "pyproject.toml"
+                | "package.swift"
+                | "go.mod"
+        ) || p.starts_with(".env")
+            || p.ends_with(".key")
+    }) {
+        return true;
+    }
     if escaping_symlink {
         return true;
     }
@@ -461,6 +491,7 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Internal collector for walking `upper` vs `lower`.
 struct Collector<'a> {
+    complete_copy: bool,
     lower_root: &'a Path,
     upper_root: &'a Path,
     entries_seen: usize,
@@ -497,7 +528,7 @@ impl<'a> Collector<'a> {
             }
         }
 
-        let opaque = !rel_dir.is_empty() && is_opaque_dir(&upper_dir);
+        let opaque = self.complete_copy || (!rel_dir.is_empty() && is_opaque_dir(&upper_dir));
         let mut upper_names: BTreeSet<String> = BTreeSet::new();
 
         let mut entries: Vec<_> = fs::read_dir(&upper_dir)?.collect::<io::Result<Vec<_>>>()?;
@@ -572,6 +603,12 @@ impl<'a> Collector<'a> {
                 self.visit_dir(&rel, child_lower_is_dir)?;
             } else if upper_meta.file_type().is_symlink() {
                 let target = fs::read_link(&upper_path)?;
+                if self.complete_copy
+                    && lower_meta.as_ref().is_some_and(|m| m.is_symlink())
+                    && fs::read_link(&lower_path)? == target
+                {
+                    continue;
+                }
                 let escapes = symlink_escapes_workspace(&rel, &target);
                 if escapes {
                     self.escaping_symlinks.insert(rel.clone());
@@ -643,7 +680,14 @@ impl<'a> Collector<'a> {
                 if upper_names.contains(name) {
                     continue;
                 }
-                let rel = format!("{rel_dir}/{name}");
+                let rel = if rel_dir.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{rel_dir}/{name}")
+                };
+                if self.complete_copy && fs::symlink_metadata(upper_dir.join(name)).is_ok() {
+                    return Err(io::Error::other("case-only renames require manual review"));
+                }
                 let lower_path = entry.path();
                 let lower_meta = fs::symlink_metadata(&lower_path).ok();
                 self.record_deletion(&rel, &lower_path, lower_meta.as_ref())?;
@@ -1071,6 +1115,29 @@ fn build_hunks<'a>(ops: &[DiffOp<'a>], context: usize) -> Vec<Hunk<'a>> {
     hunks
 }
 
+// Don't double count directories that merely wrap a changed file.
+fn totals(changes: &[OverlayChange]) -> (usize, usize, usize) {
+    let parents: BTreeSet<_> = changes
+        .iter()
+        .filter(|c| !c.blocked && c.entry != EntryKind::Directory)
+        .flat_map(|c| Path::new(&c.path).ancestors().skip(1))
+        .collect();
+    let mut counts = (0, 0, 0);
+    for change in changes {
+        if change.blocked
+            || (change.entry == EntryKind::Directory && parents.contains(Path::new(&change.path)))
+        {
+            continue;
+        }
+        match change.kind {
+            ChangeKind::Added => counts.0 += 1,
+            ChangeKind::Modified => counts.1 += 1,
+            ChangeKind::Deleted => counts.2 += 1,
+        }
+    }
+    counts
+}
+
 /// Finalizes an isolated attempt after verified tree death.
 ///
 /// Removes `overlay/work` cleanly (restoring permissions on `0o000` dirs),
@@ -1097,13 +1164,20 @@ pub fn finalize_attempt(
         ));
     }
 
-    let canonical_ws = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-
-    let lower_root_is_dir =
-        fs::symlink_metadata(&canonical_ws).is_ok_and(|m| m.file_type().is_dir());
+    let base = overlay_root.join("baseline");
+    let complete_copy = fs::symlink_metadata(&base).is_ok_and(|m| m.is_dir());
+    // Never redirect a private attempt to a symlink substituted while it ran.
+    let canonical_ws = if complete_copy {
+        workspace.to_owned()
+    } else {
+        fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf())
+    };
+    let lower_root = if complete_copy { &base } else { &canonical_ws };
+    let lower_root_is_dir = fs::symlink_metadata(lower_root).is_ok_and(|m| m.file_type().is_dir());
 
     let mut collector = Collector {
-        lower_root: &canonical_ws,
+        complete_copy,
+        lower_root,
         upper_root: &upper_root,
         entries_seen: 0,
         changes: BTreeMap::new(),
@@ -1131,8 +1205,8 @@ pub fn finalize_attempt(
             patch_truncated = true;
             break;
         }
-        let lower_safe = has_real_dir_ancestors(&canonical_ws, Path::new(&change.path));
-        let lower_path = canonical_ws.join(&change.path);
+        let lower_safe = has_real_dir_ancestors(lower_root, Path::new(&change.path));
+        let lower_path = lower_root.join(&change.path);
         let upper_path = upper_root.join(&change.path);
         let section = render_change_patch(
             change,
@@ -1157,37 +1231,14 @@ pub fn finalize_attempt(
     let patch_bytes = patch.len() as u64;
     let patch_sha256 = sha256_hex(patch.as_bytes());
 
-    let mut added = 0usize;
-    let mut modified = 0usize;
-    let mut deleted = 0usize;
+    let (added, modified, deleted) = totals(&changes);
     let mut blocked_paths = Vec::new();
     let mut sensitive_set: BTreeSet<String> = collector.extra_sensitive_paths;
-    let non_dir_paths: Vec<&str> = changes
-        .iter()
-        .filter(|c| !c.blocked && c.entry != EntryKind::Directory)
-        .map(|c| c.path.as_str())
-        .collect();
     for change in &changes {
         if change.blocked {
             blocked_paths.push(change.path.clone());
-            continue;
-        }
-        if change.sensitive {
+        } else if change.sensitive {
             sensitive_set.insert(change.path.clone());
-        }
-        // Don't double-count wrapper directories when non-directory changes
-        // inside them are already counted; DO count standalone directory
-        // additions, replacements, or deletions.
-        if change.entry == EntryKind::Directory {
-            let prefix = format!("{}/", change.path);
-            if non_dir_paths.iter().any(|p| p.starts_with(&prefix)) {
-                continue;
-            }
-        }
-        match change.kind {
-            ChangeKind::Added => added += 1,
-            ChangeKind::Modified => modified += 1,
-            ChangeKind::Deleted => deleted += 1,
         }
     }
     let sensitive_paths: Vec<String> = sensitive_set.into_iter().collect();
@@ -1214,6 +1265,7 @@ pub fn finalize_attempt(
         modified,
         deleted,
         changes,
+        applied_paths: vec![],
         blocked_paths,
         sensitive_paths,
         base_digests: collector.base_digests,
@@ -1243,7 +1295,36 @@ pub fn finalize_attempt(
         },
     )?;
 
+    if complete_copy {
+        // Retain only payloads that can actually be applied. Do not retain
+        // the operator's unchanged checkout, credentials or Git history.
+        remove_tree_safely(&base)
+            .map_err(|e| overlay_error(ErrorCode::StateWriteFailed, e.to_string()))?;
+        if status == OverlayStatus::Pending {
+            let keep: BTreeSet<_> = manifest
+                .changes
+                .iter()
+                .filter(|c| !c.blocked && c.kind != ChangeKind::Deleted)
+                .flat_map(|c| Path::new(&c.path).ancestors().map(Path::to_path_buf))
+                .collect();
+            prune_copy(&upper_root, Path::new(""), &keep)
+                .map_err(|e| overlay_error(ErrorCode::StateWriteFailed, e.to_string()))?;
+        }
+    }
     Ok(manifest)
+}
+
+fn prune_copy(root: &Path, rel: &Path, keep: &BTreeSet<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(root.join(rel))? {
+        let entry = entry?;
+        let path = rel.join(entry.file_name());
+        if !keep.contains(&path) {
+            remove_tree_safely(&entry.path())?;
+        } else if entry.file_type()?.is_dir() {
+            prune_copy(root, &path, keep)?;
+        }
+    }
+    Ok(())
 }
 
 /// True when every ancestor of `rel` under `root` is a real (non-symlink) directory.
@@ -1750,7 +1831,33 @@ pub fn apply_attempt(
     resolved: &ResolvedOverlay,
     options: ApplyOptions,
 ) -> Result<ApplyReport, JailError> {
+    apply_selected(resolved, None, None, options)
+}
+
+// A destination is supplied only for a credential-free replay into a new private copy.
+pub(crate) fn apply_selected(
+    resolved: &ResolvedOverlay,
+    selected: Option<&BTreeSet<String>>,
+    destination: Option<&Path>,
+    options: ApplyOptions,
+) -> Result<ApplyReport, JailError> {
     let manifest = &resolved.manifest;
+    let _lease = crate::state::Lease::acquire(&resolved.attempt_dir.join("overlay.lock"))?
+        .ok_or_else(|| {
+            overlay_error(
+                ErrorCode::InvalidConfig,
+                "another action is using this attempt",
+            )
+        })?;
+    if resolved.attempt_dir.join(OVERLAY_MANIFEST_NAME).exists() {
+        let current = load_manifest(&resolved.attempt_dir);
+        if current.as_ref() != Some(manifest) {
+            return Err(overlay_error(
+                ErrorCode::InvalidConfig,
+                "overlay changed during review, retry",
+            ));
+        }
+    }
     match manifest.status {
         OverlayStatus::Pending => {}
         OverlayStatus::Empty => {
@@ -1776,7 +1883,29 @@ pub fn apply_attempt(
         }
     }
 
-    let workspace = PathBuf::from(&manifest.workspace);
+    let workspace = destination
+        .unwrap_or_else(|| Path::new(&manifest.workspace))
+        .to_owned();
+    let unchanged = fs::canonicalize(&workspace).is_ok_and(|root| {
+        if root == workspace {
+            return true;
+        }
+        // Darwin spells /var and /tmp through their root-owned /private aliases.
+        // Never allow an additional link beneath either of those roots.
+        cfg!(target_os = "macos")
+            && ["/var", "/tmp"]
+                .into_iter()
+                .any(|prefix| workspace.starts_with(prefix))
+            && workspace
+                .strip_prefix("/")
+                .is_ok_and(|rel| root == Path::new("/private").join(rel))
+    });
+    if !unchanged || !workspace.is_dir() {
+        return Err(overlay_error(
+            ErrorCode::PolicyWidening,
+            "workspace root no longer resolves to the recorded directory",
+        ));
+    }
     let upper_root = resolved.attempt_dir.join(OVERLAY_DIR_NAME).join("upper");
     if !upper_root.is_dir() {
         return Err(overlay_error(
@@ -1794,6 +1923,26 @@ pub fn apply_attempt(
     let mut sensitive_set: BTreeSet<String> = BTreeSet::new();
 
     for change in &manifest.changes {
+        if let Some(paths) = selected {
+            let parent = change.kind != ChangeKind::Deleted
+                && change.entry == EntryKind::Directory
+                && paths.iter().any(|p| Path::new(p).starts_with(&change.path));
+            if !parent && !paths.contains(&change.path) {
+                continue;
+            }
+            if (change.kind == ChangeKind::Deleted || change.entry != EntryKind::Directory)
+                && manifest.changes.iter().any(|other| {
+                    other.path != change.path
+                        && Path::new(&other.path).starts_with(&change.path)
+                        && !paths.contains(&other.path)
+                })
+            {
+                return Err(overlay_error(
+                    ErrorCode::InvalidConfig,
+                    format!("select all descendants before replacing {:?}", change.path),
+                ));
+            }
+        }
         // Re-check hard-block rule independently of stored flag.
         if change.blocked || is_blocked_path(&change.path) {
             skipped_blocked.push(change.path.clone());
@@ -2111,27 +2260,43 @@ pub fn apply_attempt(
         }
     }
 
-    // Mark manifest as applied and remove upperdir payload.
-    let mut updated = manifest.clone();
-    updated.status = OverlayStatus::Applied;
-    updated.updated_at = Some(rfc3339_utc(SystemTime::now()));
-    let manifest_bytes = serde_json::to_vec_pretty(&updated).map_err(|e| {
-        overlay_error(
-            ErrorCode::InternalError,
-            format!("could not serialize overlay.json: {e}"),
+    if destination.is_none() {
+        let mut updated = manifest.clone();
+        let done: BTreeSet<_> = applicable.iter().map(|c| c.path.clone()).collect();
+        if selected.is_some()
+            && manifest
+                .changes
+                .iter()
+                .any(|c| !c.blocked && !done.contains(&c.path))
+        {
+            updated.applied_paths.extend(done.iter().cloned());
+            updated.changes.retain(|c| !done.contains(&c.path));
+            updated.sensitive_paths.retain(|p| !done.contains(p));
+            (updated.added, updated.modified, updated.deleted) = totals(&updated.changes);
+        } else {
+            updated.status = OverlayStatus::Applied;
+        }
+        updated.updated_at = Some(rfc3339_utc(SystemTime::now()));
+        let manifest_bytes = serde_json::to_vec_pretty(&updated).map_err(|e| {
+            overlay_error(
+                ErrorCode::InternalError,
+                format!("could not serialize overlay.json: {e}"),
+            )
+        })?;
+        write_private_atomic(
+            &resolved.attempt_dir.join(OVERLAY_MANIFEST_NAME),
+            &manifest_bytes,
         )
-    })?;
-    write_private_atomic(
-        &resolved.attempt_dir.join(OVERLAY_MANIFEST_NAME),
-        &manifest_bytes,
-    )
-    .map_err(|e| {
-        overlay_error(
-            ErrorCode::StateWriteFailed,
-            format!("could not update overlay.json: {e}"),
-        )
-    })?;
-    let _ = remove_tree_safely(&resolved.attempt_dir.join(OVERLAY_DIR_NAME));
+        .map_err(|e| {
+            overlay_error(
+                ErrorCode::StateWriteFailed,
+                format!("could not update overlay.json: {e}"),
+            )
+        })?;
+        if updated.status == OverlayStatus::Applied {
+            let _ = remove_tree_safely(&resolved.attempt_dir.join(OVERLAY_DIR_NAME));
+        }
+    }
 
     Ok(ApplyReport {
         attempt_id: manifest.attempt_id.clone(),
@@ -2149,6 +2314,19 @@ pub fn apply_attempt(
 /// # Errors
 /// Returns [`JailError`] if the overlay cannot be removed or manifest updated.
 pub fn discard_attempt(resolved: &ResolvedOverlay) -> Result<OverlayManifest, JailError> {
+    let _lease = crate::state::Lease::acquire(&resolved.attempt_dir.join("overlay.lock"))?
+        .ok_or_else(|| {
+            overlay_error(
+                ErrorCode::InvalidConfig,
+                "another action is using this attempt",
+            )
+        })?;
+    if load_manifest(&resolved.attempt_dir).as_ref() != Some(&resolved.manifest) {
+        return Err(overlay_error(
+            ErrorCode::InvalidConfig,
+            "overlay changed during review, retry",
+        ));
+    }
     let mut updated = resolved.manifest.clone();
     remove_tree_safely(&resolved.attempt_dir.join(OVERLAY_DIR_NAME)).map_err(|err| {
         overlay_error(
@@ -2179,6 +2357,59 @@ pub fn discard_attempt(resolved: &ResolvedOverlay) -> Result<OverlayManifest, Ja
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn private_baseline_survives_host_drift_and_selective_apply_keeps_pending_paths() {
+        let tmp = TempDir::new().unwrap();
+        let data = tmp.path().canonicalize().unwrap();
+        let ws = data.join("source");
+        let id = "att_00000000-0000-4000-8000-000000000003";
+        let dir = data.join("attempts").join(id);
+        let base = dir.join("overlay/baseline");
+        let upper = dir.join("overlay/upper");
+        for root in [&ws, &base, &upper] {
+            fs::create_dir_all(root).unwrap();
+            fs::write(root.join("unchanged"), "same").unwrap();
+            fs::write(root.join("edited"), "at launch").unwrap();
+            std::os::unix::fs::symlink("unchanged", root.join("link")).unwrap();
+        }
+        for root in [&base, &ws] {
+            fs::write(root.join("gone"), "deleted").unwrap();
+        }
+        fs::write(ws.join("edited"), "concurrent edit").unwrap();
+        fs::write(upper.join("edited"), "private edit").unwrap();
+        fs::create_dir(upper.join("new")).unwrap();
+        fs::write(upper.join("new/note"), "selected").unwrap();
+        let manifest = finalize_attempt(&dir, id, &ws).unwrap();
+        assert_eq!(
+            (manifest.added, manifest.modified, manifest.deleted),
+            (1, 1, 1)
+        );
+        assert!(!base.exists() && !upper.join("unchanged").exists());
+        let initial = resolve_attempt_by_id(&data, id).unwrap();
+        let patch = read_patch(&initial).unwrap();
+        assert!(patch.contains("at launch") && !patch.contains("concurrent edit"));
+        assert!(apply_attempt(&initial, ApplyOptions::default()).is_err());
+        let only = BTreeSet::from(["new/note".to_owned()]);
+        apply_selected(&initial, Some(&only), None, ApplyOptions::default()).unwrap();
+        assert_eq!(fs::read_to_string(ws.join("new/note")).unwrap(), "selected");
+        assert_eq!(
+            fs::read_to_string(ws.join("edited")).unwrap(),
+            "concurrent edit"
+        );
+        assert!(ws.join("gone").exists());
+        assert!(discard_attempt(&initial).is_err(), "stale review");
+        let remaining = resolve_attempt_by_id(&data, id).unwrap();
+        assert_eq!(remaining.manifest.changes.len(), 2);
+        assert_eq!(read_patch(&remaining).unwrap(), patch);
+        fs::write(ws.join("edited"), "at launch").unwrap();
+        apply_attempt(&remaining, ApplyOptions::default()).unwrap();
+        assert_eq!(
+            fs::read_to_string(ws.join("edited")).unwrap(),
+            "private edit"
+        );
+        assert!(!ws.join("gone").exists());
+    }
 
     #[test]
     fn blocked_and_sensitive_path_classification() {

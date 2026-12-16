@@ -203,22 +203,21 @@ class MacosContract(unittest.TestCase):
         for path in ["docs/roadmap.md", "docs/guide.md"]:
             with self.subTest(path=path):
                 text = " ".join(read(path).split())
-                self.assertIn("retired", text.lower())
-                self.assertIn("ARCHITECTURE.md", text)
-                self.assertIn("macos-custody-spike-2026-11-01/README.md", text)
-                self.assertRegex(text, r"K108–K113 (?:are|remain|stay) `?untested`?")
+                for fact in ("native", "preview", "endpoint security", "--vm", "both monitors"):
+                    self.assertIn(fact, text.lower())
+                self.assertIn("offline", text.lower())
                 self.assertEqual([], passing_vm_row_claims(text))
                 self.assertNotRegex(text, r"(?i)(?:are|is now|both|2026-10-22,) code-complete|The code is complete")
         self.assertIn("refusal-only", read("docs/specs/jail-macos.md"))
 
     def test_d2_prototype_trials_are_distinguished_from_implementation(self):
         text = " ".join(read("docs/roadmap.md").split())
-        # Native macOS ES custody (J16/J17) is retired; historical spike records
-        # remain cited only as provenance, never as active implementation.
-        self.assertIn("J16/J17", text)
-        self.assertIn("retired", text.lower())
-        self.assertIn("macos-custody-spike-2026-11-01/README.md", text)
-        self.assertIn("provenance", text)
+        self.assertIn("native-macos-2026-12-16.md", text)
+        self.assertIn("development build", text)
+        record = read("docs/benchmarks/jail/native-macos-2026-12-16.md")
+        self.assertIn("macos-custody-spike-2026-11-01/README.md", record)
+        for pending in ("K104", "K105", "K108", "Developer ID", "notarization"):
+            self.assertIn(pending, record)
 
     def test_d3_lane_claims_disclose_actual_scope(self):
         text = read("docs/benchmarks/jail/README.md")
@@ -230,7 +229,7 @@ class MacosContract(unittest.TestCase):
             "macos_bridge": "No vendor-agent run or credential-binding receipt assertion",
             "macos_terminal_relay": "No complete jailed descriptor-isolation",
             "macos_gc": "fabricated attempt roots",
-            "macos_boundary": "development opt-in",
+            "macos_boundary": "Refusal without the entitlement",
             "macos_observe": "No observed live attempt",
             "vm_tier": "No VM boots",
         }
@@ -302,6 +301,24 @@ class MacosContract(unittest.TestCase):
         self.assertNotEqual(original, self.module.policy_hash(value))
         del value["lifetime_boundary"]
         self.assertEqual(original, self.module.policy_hash(value))
+
+    def test_native_build_exec_is_digest_bound_and_requires_managed_scratch(self):
+        value = record("fixtures/policy-snapshot.json")
+        validator = self.validators["policy-snapshot"]
+        value["platform"] = "macos"
+        value["roots"]["scratch"] = {"kind": "managed"}
+        original = self.module.policy_hash(value)
+        value["filesystem"]["build_exec"] = True
+        validator.validate(value)
+        self.assertNotEqual(original, self.module.policy_hash(value))
+        value["platform"] = "linux"
+        self.assertTrue(list(validator.iter_errors(value)))
+        value["platform"] = "macos"
+        value["roots"]["scratch"] = {"kind": "host", "path": "/tmp"}
+        del value["filesystem"]["build_exec"]
+        validator.validate(value)
+        value["filesystem"]["build_exec"] = True
+        self.assertTrue(list(validator.iter_errors(value)))
 
     def test_d7_live_claims_cannot_pass_on_component_tests_alone(self):
         acceptance = tomllib.loads(read(CONTRACT + "acceptance-map.toml"))
@@ -629,10 +646,10 @@ class MacosContract(unittest.TestCase):
             self.assertNotIn("with nested groups refused", text)
         self.assertIn("exception was withdrawn", read("docs/specs/jail-macos.md"))
 
-    def test_d9_binding_is_optional_and_only_macos_vault_attempt(self):
+    def test_d9_binding_is_optional_and_only_macos_vault(self):
         for os_name in ["linux", "macos"]:
             for mode in ["vault", "copy_rw", "bind_ro"]:
-                for binding in ["absent", "attempt", "program", None, "other"]:
+                for binding in ["absent", "attempt", "first_agent_exec", "program", None, "other"]:
                     with self.subTest(os=os_name, mode=mode, binding=binding):
                         value = record("examples/receipt-macos-native.json")
                         value["platform"]["os"] = os_name
@@ -643,7 +660,7 @@ class MacosContract(unittest.TestCase):
                         if binding != "absent":
                             item["binding"] = binding
                         rules = [v[0] for v in self.module.semantic_receipt(value)]
-                        valid = binding == "absent" or (os_name == "macos" and mode == "vault" and binding == "attempt")
+                        valid = binding == "absent" or (os_name == "macos" and mode == "vault" and binding in ("attempt", "first_agent_exec"))
                         self.assertEqual("credential_binding" not in rules, valid)
         value = record("examples/receipt-macos-native.json")
         value["credentials"] = []
@@ -669,12 +686,9 @@ class MacosContract(unittest.TestCase):
 
     def test_l4_boundary_name_does_not_assert_verified_end(self):
         text = " ".join(read("docs/guide.md").split())
-        # Native macOS execution is retired; without an installed VM image,
-        # macOS stays inspect-only and refuses execution cleanly.
-        self.assertIn("Native macOS Endpoint Security custody", text)
-        self.assertIn("retired", text.lower())
-        self.assertIn("inspect-only", text)
-        self.assertIn("refuses execution cleanly", text)
+        for fact in ("native_tree", "tree_empty", "integrity", "processes can survive",
+                     "refuse `--lifetime kernel-bound`", "unsigned build refuses"):
+            self.assertIn(fact, text)
 
     def test_l6_single_guardian_loss_is_not_the_residual(self):
         text = read("docs/specs/jail-macos.md")
@@ -746,25 +760,23 @@ class MacosContract(unittest.TestCase):
         for path in ["docs/specs/jail-macos.md", "docs/RELEASING.md", "docs/benchmarks/jail/README.md"]:
             with self.subTest(path=path):
                 text = " ".join(read(path).split())
-                for fact in ["UKAI_JAIL_MACOS_NATIVE=dev", "native_execution=dev", "J17_OBSERVE=true",
+                for fact in ["native_execution=preview", "owner_loss_termination=false", "explicit `--vm`",
                              "macos-closed-v1", "fs.write", "active", "refuses at probing",
                              "before any connection or boot"]:
                     self.assertIn(fact, text)
-                self.assertNotIn("J17_OBSERVE=false", text)
+                self.assertNotIn("UKAI_JAIL_MACOS_NATIVE=dev", text)
                 self.assertNotIn("unwired", text)
-                self.assertRegex(text, r"credential.*vault.*vendor.*unsupported")
-        # End-form Phase 1 retired J16/J17 native macOS ES custody from code
-        # and top-level user docs; verify retired artifacts stay removed.
-        self.assertNotIn("J17_OBSERVE", read("crates/ukai-jail/src/profiles.rs"))
-        for retired in ["crates/ukai-jail/src/platform/macos/sandbox.rs",
-                        "crates/ukai-jail/src/platform/macos/es",
-                        "crates/ukai-jail/tests/macos_observe.rs"]:
-            self.assertFalse(exists(retired), f"retired J16/J17 artifact reappeared: {retired}")
+                for fact in ("attempt-bound vault", "vendor state", "`copy_rw`", "`bind_ro`", "unsupported"):
+                    self.assertIn(fact, text)
+        self.assertIn("fn installing_a_guest_never_changes_the_native_default",
+                      read("crates/ukai-jail/tests/vm_tier.rs"))
+        self.assertIn("fn native_observation_defaults_on_and_can_be_explicitly_disabled",
+                      read("crates/ukai-jail/tests/macos_capabilities.rs"))
         for path in ["docs/ARCHITECTURE.md", "docs/guide.md", "docs/roadmap.md"]:
-            with self.subTest(retired_doc=path):
+            with self.subTest(path=path):
                 text = " ".join(read(path).split()).lower()
-                self.assertIn("retired", text)
-                self.assertIn("endpoint security", text)
+                for fact in ("preview", "endpoint security", "--vm", "both monitors"):
+                    self.assertIn(fact, text)
         spec = read("docs/specs/jail-macos.md")
         self.assertIn('`sequence_start: "unverified"`', spec)
         self.assertIn("requires the root to have entered the table", " ".join(spec.split()))
@@ -788,9 +800,9 @@ class MacosContract(unittest.TestCase):
         self.assertEqual(j18, {f"K{i}.1" for i in range(108, 114)})
         self.assertEqual(vm, sorted(j18, key=lambda c: int(c[1:].split(".")[0])))
         self.assertTrue(set(vm) <= set(release))
-        # J17 native ES observation is retired; K105.1 stays untested.
+        # Synthetic J17 coverage cannot promote K105.1 to live acceptance.
         self.assertEqual(clauses["K105.1"]["tag"], "untested")
-        self.assertFalse(exists("crates/ukai-jail/tests/macos_observe.rs"))
+        self.assertTrue(exists("crates/ukai-jail/tests/macos_observe.rs"))
 
     def test_j17_refusal_and_proxy_rows_preserve_live_gates(self):
         acceptance = tomllib.loads(read(CONTRACT + "acceptance-map.toml"))
@@ -830,21 +842,14 @@ class MacosContract(unittest.TestCase):
         value = record("examples/receipt-macos-native.json")
         self.assertNotIn("target_process", value["lifetime"]["native"]["details"])
         self.assertEqual(value["observer"]["sources"]["wrapper"], "supported")
-        # The frozen illustrative receipt retains its 64-hex profile digest.
-        # On historical commits where Seatbelt sandbox.rs existed, match it;
-        # after J16/J17 retirement, verify those files remain absent.
-        if exists("crates/ukai-jail/src/platform/macos/sandbox.rs"):
-            self.assertEqual(value["lifetime"]["native"]["details"]["profile_digest"],
-                             seatbelt_template_digest())
-            for pin in ["crates/ukai-jail/tests/macos_sandbox_profile.rs",
-                        "crates/ukai-jail/tests/macos_defense_matrix.rs"]:
-                self.assertRegex(" ".join(read(pin).split()),
-                                 'const PINNED_TEMPLATE_DIGEST: &str = "' + seatbelt_template_digest() + '";')
-        else:
-            self.assertRegex(value["lifetime"]["native"]["details"]["profile_digest"], r"^[a-f0-9]{64}$")
-            for retired in ["crates/ukai-jail/tests/macos_sandbox_profile.rs",
-                            "crates/ukai-jail/tests/macos_defense_matrix.rs"]:
-                self.assertFalse(exists(retired), f"retired J16/J17 test reappeared: {retired}")
+        # Keep the frozen historical example byte-stable. Pin the current
+        # preview independently in both live Seatbelt test lanes.
+        self.assertEqual(value["lifetime"]["native"]["details"]["profile_digest"],
+                         "b2ae082d8d41f393bdc5f83b3cc3f2e84a017b3a4aff68beeb81325c037dc5e4")
+        for pin in ["crates/ukai-jail/tests/macos_sandbox_profile.rs",
+                    "crates/ukai-jail/tests/macos_defense_matrix.rs"]:
+            self.assertIn('const PINNED_TEMPLATE_DIGEST: &str = "' + seatbelt_template_digest() + '";',
+                          " ".join(read(pin).split()))
         self.assertEqual(value["policy"]["requirements"], [
             "tree_termination", "filesystem_containment", "syscall_filter", "network_none",
             "protected_coverage:existing_and_root", "limit:wall"])

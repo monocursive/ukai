@@ -832,11 +832,44 @@ fn the_doctor_schema_declares_the_announced_identifier() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn native_codex_refuses_before_loading_any_profile_or_secret() {
+    let harness = Harness::new();
+    let launch = harness.config.join("launch");
+    std::fs::create_dir(&launch).unwrap();
+    // Even an operator profile must not re-enable a deferred integration.
+    std::fs::write(launch.join("codex.toml"), "invalid TOML [").unwrap();
+    for args in [
+        &["doctor", "--launch", "codex"][..],
+        &["run", "--launch", "codex", "--from-path", "--", "--version"],
+        &[
+            "codex",
+            "--strict-proxy",
+            "--isolate",
+            "--agent-shell",
+            "--",
+            "exec",
+        ],
+        &["codex", "--codex-preferences", "--version"],
+    ] {
+        let out = harness.run(args);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(
+            error.contains("Codex is unavailable in the native macOS preview"),
+            "{error}"
+        );
+        assert!(error.contains("Claude Code") && error.contains("OpenCode"));
+    }
+    assert!(!harness.data.join("attempts").exists());
+}
+
 #[test]
 fn this_hosts_doctor_report_is_valid_against_the_schema() {
     let doctor = doctor_once();
     assert_eq!(schema_errors(doctor), Vec::<String>::new(), "{doctor:#}");
-    let bundled = Harness::new().json(&["doctor", "--launch", "codex", "--json"]);
+    let bundled = Harness::new().json(&["doctor", "--launch", "claude", "--json"]);
     assert_eq!(bundled["launch"]["resolution"], "bundled");
     assert_eq!(schema_errors(&bundled), Vec::<String>::new(), "{bundled:#}");
     // An operator file of the same name shadows the embedded profile, and
@@ -846,10 +879,10 @@ fn this_hosts_doctor_report_is_valid_against_the_schema() {
     let launch = harness.config.join("launch");
     std::fs::create_dir(&launch).expect("the launch directory");
     std::fs::set_permissions(&launch, std::fs::Permissions::from_mode(0o700)).expect("private");
-    let file = launch.join("codex.toml");
-    std::fs::write(&file, "name = \"codex\"\njail = \"agent\"\n").expect("a launch file");
+    let file = launch.join("claude.toml");
+    std::fs::write(&file, "name = \"claude\"\njail = \"agent\"\n").expect("a launch file");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
-    let operator = harness.json(&["doctor", "--launch", "codex", "--json"]);
+    let operator = harness.json(&["doctor", "--launch", "claude", "--json"]);
     assert_eq!(operator["launch"]["resolution"], "operator file");
     assert_eq!(
         schema_errors(&operator),

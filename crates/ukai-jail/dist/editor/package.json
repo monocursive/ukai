@@ -1,0 +1,109 @@
+{
+  "name": "ukai",
+  "publisher": "monocursive",
+  "displayName": "Ukai",
+  "version": "0.2.0",
+  "description": "Run local development tasks and review isolated attempts with Ukai.",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "ukai.try",
+        "title": "Try Project",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.install",
+        "title": "Install Dependencies",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.test",
+        "title": "Run Tests",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.build",
+        "title": "Build",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.dev",
+        "title": "Start Private Dev Server",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.preview",
+        "title": "Open Preview",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.sessions",
+        "title": "List Active Sessions",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.stop",
+        "title": "Stop Attempt",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.review",
+        "title": "Review Attempt",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.diff",
+        "title": "View Patch",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.compare",
+        "title": "Compare Attempts",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.apply",
+        "title": "Apply Selected Changes",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.replay",
+        "title": "Test Pending Changes",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.discard",
+        "title": "Discard Changes",
+        "category": "Ukai"
+      },
+      {
+        "command": "ukai.permissions",
+        "title": "Show Saved Permissions",
+        "category": "Ukai"
+      }
+    ],
+    "configuration": {
+      "title": "Ukai",
+      "properties": {
+        "ukai.executable": {
+          "type": "string",
+          "scope": "application",
+          "default": "",
+          "description": "Absolute path of a trusted Ukai CLI. Defaults to the local Mac development app."
+        }
+      }
+    }
+  }
+}

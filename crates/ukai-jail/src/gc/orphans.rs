@@ -2,7 +2,7 @@
 //! doing anything else on macOS, look for attempts of this operator whose
 //! custodians are both dead and whose end is not verified, and print one
 //! line naming each and its recovery path. They never kill anything:
-//! killing is `gc`'s. The scan never touches a receipt, the journal or
+//! killing is `gc`'s. The diagnostic never touches a receipt, the journal or
 //! jail state, and a root it cannot read is skipped, not reported as a
 //! failure: it is a diagnostic, not a reconciliation.
 
@@ -36,6 +36,16 @@ fn line(id: &str, guardian_unknown: bool) -> String {
 /// whose end is not verified; macOS only. Returns how many lines were
 /// printed. Never fails, and never signals anything.
 pub fn announce(ctx: &Context) -> usize {
+    scan(ctx, false, true)
+}
+
+/// Reconcile only confirmed drains. Never signals or abandons.
+pub(crate) fn recover(ctx: &Context, verbose: bool) -> usize {
+    scan(ctx, true, verbose)
+}
+
+fn scan(ctx: &Context, automatic: bool, verbose: bool) -> usize {
+    let mut remaining = Options::DEFAULT.max_entries;
     let identity = ctx.platform.state_identity();
     if identity.os != Os::Macos {
         return 0;
@@ -120,7 +130,15 @@ pub fn announce(ctx: &Context) -> usize {
             && !host_boot
                 .as_ref()
                 .is_some_and(|boot| *boot != owner.boot_id);
-        diag!("{}", line(id.as_str(), guardian_unknown));
+        if automatic
+            && guardian.as_ref().is_some_and(|g| g.drained == Some(true))
+            && super::walk::recover_one(&data_dir, &host, &id, &mut remaining)
+        {
+            continue;
+        }
+        if verbose {
+            diag!("{}", line(id.as_str(), guardian_unknown));
+        }
         printed += 1;
     }
     printed

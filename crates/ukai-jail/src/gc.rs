@@ -45,7 +45,7 @@ use crate::supervisor::Context;
 
 mod decide;
 mod host;
-mod view;
+pub(crate) mod view;
 mod walk;
 
 #[cfg(target_os = "macos")]

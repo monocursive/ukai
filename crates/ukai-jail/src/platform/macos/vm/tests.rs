@@ -4979,6 +4979,7 @@ fn phase3_isolated_overlay_export_rewrites_manifest_and_applies_on_macos() {
     let mut base_digests = BTreeMap::new();
     base_digests.insert("existing.txt".to_owned(), old_sha);
     let guest_manifest = crate::overlay::OverlayManifest {
+        applied_paths: vec![],
         schema: crate::overlay::SCHEMA_OVERLAY.to_owned(),
         attempt_id: "att_guest_internal".to_owned(),
         workspace: "/mnt/workspace".to_owned(),

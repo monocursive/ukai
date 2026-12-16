@@ -935,34 +935,41 @@ fn phase3_vm_status_reports_stopped_and_warm_json() {
 
 #[test]
 #[cfg(target_os = "macos")]
-fn phase3_macos_auto_selects_warm_vm_without_flag_when_installed() {
+fn installing_a_guest_never_changes_the_native_default() {
     let harness = Harness::new();
     harness.install_stand_in();
-
-    // `run` WITHOUT `--vm` selects VmPlatform automatically when a prepared image is installed.
-    let out = harness.run(&[
-        "run",
-        "--profile",
-        "tool",
-        "--terminal",
-        "detach",
-        "--",
-        "/bin/true",
-    ]);
-    assert_eq!(out.status.code(), Some(125), "{out:?}");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("vm:not-measured:"),
-        "expected automatic VmPlatform selection without --vm, got: {stderr}"
-    );
-    assert!(!stderr.contains("unsupported_platform"), "{stderr}");
-
-    // `doctor` WITHOUT `--vm` also probes VmPlatform automatically when installed.
-    let doc = harness.run(&["doctor", "--profile", "tool", "--json"]);
-    assert_eq!(doc.status.code(), Some(125), "{doc:?}");
-    let report: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
-    assert_eq!(
-        report["platform"]["os"], "linux",
-        "doctor automatically targets the warm VM platform when installed: {report}"
-    );
+    for (flags, os) in [(&[][..], "macos"), (&["--vm"][..], "linux")] {
+        for verb in ["doctor", "explain"] {
+            let args = [&[verb, "--profile", "tool", "--json"][..], flags].concat();
+            let out = harness.run(&args);
+            assert_eq!(
+                out.status.code(),
+                Some(if verb == "doctor" { 125 } else { 0 }),
+                "{out:?}"
+            );
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["platform"]["os"], os, "{verb} {flags:?}");
+        }
+        let args = [
+            &["run", "--profile", "tool", "--terminal", "detach"][..],
+            flags,
+            &["--", "/bin/sh", "-c", "touch workload-ran"][..],
+        ]
+        .concat();
+        let out = harness.run(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(125), "{stderr}");
+        assert_eq!(
+            stderr.contains("vm:not-measured:"),
+            os == "linux",
+            "{stderr}"
+        );
+        if os == "macos" {
+            assert!(
+                stderr.contains("tree_termination") && stderr.contains("es_"),
+                "{stderr}"
+            );
+        }
+        assert!(!harness.work.join("workload-ran").exists());
+    }
 }

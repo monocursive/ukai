@@ -363,6 +363,16 @@ pub fn resolve_learning_plan(ctx: &Context, args: &PolicyArgs) -> Result<Plan, J
 }
 
 fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Plan, JailError> {
+    // Refuse the reserved integration before profile parsing, PATH resolution
+    // or credential selection. VM plans resolve against the Linux backend.
+    if ctx.platform.identity().os == crate::records::Os::Macos
+        && args.selection.launch.as_deref() == Some("codex")
+    {
+        return Err(usage(
+            "--launch",
+            "Codex is unavailable in the native macOS preview. Use Claude Code (ukai claude) or OpenCode (ukai opencode). See docs/guide.md#codex-on-macos.",
+        ));
+    }
     let from_path = args.selection.from_path;
     // J12 §3.1: `--from-path` resolves a launch name, and derives argv and
     // grants.
@@ -476,6 +486,16 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
     // Only attach stored agent-scoped host/registry grants when the run is
     // using the `agent` profile in proxy mode (never on `tool`/`build` or when
     // an earlier layer explicitly set `network.mode = "none"`).
+    if !args.development.connect.is_empty()
+        && layers
+            .iter()
+            .any(|layer| layer.delta.network_mode == Some(crate::network::NetworkMode::None))
+    {
+        return Err(usage(
+            "--connect",
+            "an explicit network-none policy forbids service access",
+        ));
+    }
     let agent_proxy = profile == ProfileName::Agent
         && !layers
             .iter()
@@ -593,6 +613,28 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
         None
     };
 
+    #[cfg(target_os = "macos")]
+    if all_toolchains.contains(&crate::toolchains::ToolchainPreset::Xcode) {
+        if ctx.platform.identity().os != crate::records::Os::Macos {
+            return Err(usage(
+                "--toolchain",
+                "the xcode preset requires native macOS",
+            ));
+        }
+        let xcode = crate::toolchains::resolve(
+            &[crate::toolchains::ToolchainPreset::Xcode],
+            discovery_ctx
+                .as_ref()
+                .expect("a requested preset has a discovery context"),
+        );
+        if xcode.read_only_roots.is_empty() {
+            return Err(usage(
+                "--toolchain",
+                "xcode requires a system installation at /Applications/Xcode.app outside the workspace and Ukai state",
+            ));
+        }
+    }
+
     let push_tc_reg_layer = |layers: &mut Vec<Layer>,
                              origin: LayerOrigin,
                              presets: &[crate::toolchains::ToolchainPreset],
@@ -692,6 +734,35 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
         crate::terminal::Decision::Detached(None)
     };
     let mut baseline = profiles::baseline(profile, platform_os, ctx.env_lookup.as_ref());
+    if platform_os == crate::records::Os::Macos {
+        baseline.deny_read.push(policy::PathRef {
+            root: policy::RootToken::Workspace,
+            path: crate::records::NativeString::Text(".env".to_owned()),
+        });
+    }
+    // Give native tools a private home only in attempt-owned scratch.
+    // An operator-supplied scratch directory may contain unrelated state.
+    if platform_os == crate::records::Os::Macos
+        && launch.is_none()
+        && matches!(scratch, policy::ScratchRoot::Managed)
+    {
+        let managed = |name: &str| {
+            policy::EnvValue::Path(policy::PathRef {
+                root: policy::RootToken::Scratch,
+                path: crate::records::NativeString::Text(name.to_owned()),
+            })
+        };
+        // Some tools refuse to keep their home under the system temp path.
+        for binding in &mut baseline.environment.bindings {
+            if binding.name == "TMPDIR" {
+                binding.value = managed("tmp");
+            }
+        }
+        baseline.environment.bindings.push(policy::EnvBinding {
+            name: "HOME".to_owned(),
+            value: managed("home"),
+        });
+    }
     if terminal.attached() {
         baseline.limits.wall = Some(policy::Ceiling {
             value: crate::terminal::ATTACHED_WALL_MS,
@@ -721,9 +792,32 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
         .collect();
     let mut skipped = Vec::new();
     if let Some(launch) = &mut launch {
+        if platform_os == crate::records::Os::Macos
+            && args.development.strict_proxy
+            && matches!(launch.source, launch_profile::LaunchSource::Bundled)
+            && launch.name == "claude"
+        {
+            // Bun requires a real HOME. Keep Claude's per-user temp directory
+            // inside the attempt rather than granting /tmp/claude-<uid>.
+            launch.home_is_state = true;
+            launch.environment.push(policy::EnvBinding {
+                name: "CLAUDE_CODE_TMPDIR".into(),
+                value: policy::EnvValue::Path(policy::PathRef {
+                    root: policy::RootToken::Scratch,
+                    path: crate::records::NativeString::Text("tmp".into()),
+                }),
+            });
+        }
         if purpose.select_credentials {
             skipped = from_path::select_credentials(launch)?;
         }
+        let attempt_bound = platform_os == crate::records::Os::Macos
+            && matches!(launch.source, launch_profile::LaunchSource::Bundled)
+            && launch.credentials.iter().all(|c| {
+                c.vault
+                    .as_ref()
+                    .is_some_and(|v| v.binaries == [crate::vault::PROGRAM_TOKEN])
+            });
         if let Some(guest) = &guest_program {
             for credential in &mut launch.credentials {
                 if let Some(vault) = &mut credential.vault {
@@ -741,6 +835,16 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
                 purpose.argv0,
                 purpose.executing,
             )?;
+            // Retain @program selection checks. The native proxy authenticates
+            // the attempt, so the digest must not promise a Linux initiator
+            // check. Never relax an operator-file executable restriction.
+            if attempt_bound {
+                for credential in &mut launch.credentials {
+                    if let Some(vault) = &mut credential.vault {
+                        vault.binaries.clear();
+                    }
+                }
+            }
         }
     }
     // J14 §4: `--state` overrides the launch profile's state; persistent
@@ -750,6 +854,10 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
             return Err(usage("--state", "--state needs --launch NAME"));
         };
         launch.state = choice.into();
+    } else if args.development.strict_proxy
+        && let Some(launch) = launch.as_mut()
+    {
+        launch.state = launch_profile::StateKind::Attempt;
     }
     if let Some(launch) = &launch
         && launch.state == launch_profile::StateKind::Persistent
@@ -770,6 +878,97 @@ fn resolve(ctx: &Context, args: &PolicyArgs, purpose: Purpose<'_>) -> Result<Pla
     }
     if !resolved_toolchains.is_empty() {
         crate::toolchains::apply_environment(&mut resolved, &resolved_toolchains)?;
+    }
+    if args.development.agent_shell
+        && !(from_path
+            && matches!(
+                args.selection.launch.as_deref(),
+                Some("claude" | "opencode")
+            ))
+    {
+        return Err(usage(
+            "--agent-shell",
+            "requires claude or opencode from PATH",
+        ));
+    }
+    if args.development.agent_shell
+        && launch
+            .as_ref()
+            .is_some_and(|l| l.state == launch_profile::StateKind::Persistent)
+    {
+        return Err(usage(
+            "--state",
+            "native shell requires disposable vendor state",
+        ));
+    }
+    if args.development.opencode_port.is_some()
+        && !(from_path && args.selection.launch.as_deref() == Some("opencode"))
+    {
+        return Err(usage(
+            "--opencode-port",
+            "requires --launch opencode --from-path",
+        ));
+    }
+    if !args.development.is_empty() {
+        let mut dev = args.development.clone();
+        let has_credentials = launch.as_ref().is_some_and(|l| !l.credentials.is_empty());
+        dev.validate(
+            platform_os == crate::records::Os::Macos,
+            &resolved.snapshot,
+            has_credentials,
+        )
+        .map_err(|e| usage("development", e))?;
+        resolved.amend(
+            vec![policy::ProvenanceEntry {
+                origin: "cli".into(),
+                key: "development".into(),
+                detail: Some(format!("{dev:?}")),
+            }],
+            |snapshot| {
+                snapshot.development = dev;
+                Ok(())
+            },
+        )?;
+    }
+    if args.build_exec {
+        if platform_os != crate::records::Os::Macos
+            || !matches!(
+                resolved.snapshot.roots.scratch,
+                policy::ScratchRoot::Managed
+            )
+        {
+            return Err(usage(
+                "--build-exec",
+                "requires native macOS and managed scratch",
+            ));
+        }
+        resolved.amend(
+            vec![policy::ProvenanceEntry {
+                origin: "cli".to_owned(),
+                key: "filesystem.build_exec".to_owned(),
+                detail: Some("execute private build outputs".to_owned()),
+            }],
+            |snapshot| {
+                snapshot.filesystem.build_exec = true;
+                let bindings = &mut snapshot.environment.bindings;
+                for (name, suffix) in [
+                    ("TMPDIR", "build/tmp"),
+                    ("CARGO_TARGET_DIR", "build/cargo"),
+                    ("SWIFTPM_BUILD_DIR", "build/swift"),
+                ] {
+                    bindings.retain(|b| b.name != name);
+                    bindings.push(policy::EnvBinding {
+                        name: name.to_owned(),
+                        value: policy::EnvValue::Path(policy::PathRef {
+                            root: policy::RootToken::Scratch,
+                            path: crate::records::NativeString::Text(suffix.to_owned()),
+                        }),
+                    });
+                }
+                bindings.sort_by(|a, b| a.name.cmp(&b.name));
+                Ok(())
+            },
+        )?;
     }
     if !skipped.is_empty() {
         resolved.amend(skipped, |_| Ok(()))?;
@@ -2076,7 +2275,7 @@ fn first_unsatisfied(
         crate::platform::REASON_UNSUPPORTED_PLATFORM => (
             ErrorCode::UnsupportedPlatform,
             Remediation::Unsupported,
-            "execution is not implemented for this platform".to_owned(),
+            format!("this platform cannot provide `{requirement}`"),
         ),
         // Neither tier answers owner loss: native macOS has no kernel-owned
         // tree end, and the VM tier's guest wall is a deadline, not an
@@ -2089,6 +2288,11 @@ fn first_unsatisfied(
                 "`{requirement}` needs a kernel-bound lifetime, which native macOS does not \
                  provide; kernel-bound enforcement in the VM tier is unavailable in this build"
             ),
+        ),
+        "es_runtime_unavailable" => (
+            ErrorCode::MissingCapability,
+            Remediation::Unsupported,
+            format!("`{requirement}` needs macOS 27 or later ({reason})"),
         ),
         crate::capability::REASON_ES_SDK_ABSENT => (
             ErrorCode::MissingCapability,
@@ -2220,7 +2424,7 @@ fn run_with(
 }
 
 /// True when this run executes through the macOS warm microVM (`VmPlatform`),
-/// either via explicit `--vm` or automatic default selection on macOS (the
+/// selected by `--vm` or supplied directly to the library (the
 /// only platform whose host state identity is macOS while its guest policy
 /// identity is Linux).
 #[cfg(target_os = "macos")]
@@ -2255,7 +2459,7 @@ fn run_inner(
     // J16 §4.9 (jail-macos.md): before anything else, name the attempts
     // whose custodians are both dead and whose end is not verified. The
     // scan never signals; killing is `gc`'s.
-    crate::gc::orphans::announce(ctx);
+    crate::gc::orphans::recover(ctx, true);
     // J14 §3.3 step 4: the mask the target gets is the one inherited, read
     // before any thread blocks anything.
     crate::platform::capture_inherited_mask();
@@ -2300,6 +2504,16 @@ fn run_inner(
                 .and_then(crate::policy::LifetimeBoundary::parse),
         },
     )?;
+    if args
+        .expect_policy
+        .as_ref()
+        .is_some_and(|expected| expected != &plan.resolved.digest)
+    {
+        return Err(usage(
+            "--expect-policy",
+            "the policy changed since approval. Inspect the new plan before retrying.",
+        ));
+    }
     let request = plan_request(&plan);
     // J12 §3.3: under `--from-path` the operator's words follow the resolved
     // program (and an `env` expansion's interpreter); that is the argv the
@@ -3593,6 +3807,11 @@ fn prepare_launch(
         .filter_map(|credential| credential.vault.clone())
         .collect();
     record.credentials = receipt_credentials(&staged);
+    if snapshot.development.strict_vault {
+        for credential in &mut record.credentials {
+            credential.binding = Some("first_agent_exec".into());
+        }
+    }
     state::record_staged_credentials(attempt_dir, &private_provenance(&staged))?;
     // J12 §3.3 step 7: a credential bound to `@program` pinned the file the
     // resolution pinned, not whatever its path names by now.
@@ -6470,7 +6689,7 @@ mod tests {
             (code, remediation),
             (ErrorCode::UnsupportedPlatform, Remediation::Unsupported)
         );
-        assert_eq!(message, "execution is not implemented for this platform");
+        assert_eq!(message, "this platform cannot provide `tree_termination`");
         let (code, remediation, message) =
             refusal(&[capability(CapabilityStatus::Unavailable, Some("no_cgroup"))]);
         assert_eq!(

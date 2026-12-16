@@ -202,7 +202,7 @@ def semantic_receipt(record):
     for index, gap in enumerate(record["observer"]["gaps"]):
         gap_interval(gap, f"$.observer.gaps[{index}]", out)
     # J16 (jail-macos.md §4.11, §8): Linux keeps the rc.4 shape and omits
-    # binding. If present, it is only "attempt" on a native macOS vault.
+    # binding. If present, it describes the scope of a native macOS vault.
     # Absence stays valid, including historical receipts.
     for index, item in enumerate(record["credentials"]):
         if "binding" not in item:
@@ -210,7 +210,7 @@ def semantic_receipt(record):
         binding = item["binding"]
         mode = item.get("mode")
         os_name = record["platform"].get("os")
-        if binding != "attempt" or mode != "vault" or os_name != "macos":
+        if binding not in ("attempt", "first_agent_exec") or mode != "vault" or os_name != "macos":
             out.append(("credential_binding", f"$.credentials[{index}]",
                         f"binding {binding} on {os_name} mode {mode}"))
     return out

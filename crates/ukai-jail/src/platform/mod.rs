@@ -22,20 +22,67 @@ use crate::trace::SharedTrace;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+/// The paths an `execve` should be attempted at, in order.
+///
+/// Public because the supervisor derives the same list from the same inputs:
+/// the pathname the observer reports for the target's exec transition must be
+/// one of these, or the transition is not this launcher's exec of this target
+/// and does not confirm it.
+///
+/// A name containing a slash is used as given, exactly as `execvp` defines it.
+/// Otherwise the `PATH` this process was handed is searched; an empty element
+/// means the current directory, as POSIX says. The search is done here, in
+/// code that can be read, rather than in a library call whose failure mode is
+/// to invent a shell.
+pub fn exec_candidates(
+    program: &std::ffi::CString,
+    path: Option<&std::ffi::OsStr>,
+) -> Vec<std::ffi::CString> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt as _;
+    if program.as_bytes().contains(&b'/') {
+        return vec![program.clone()];
+    }
+    let mut out = Vec::new();
+    let raw = path.map_or_else(Vec::new, |value| value.as_bytes().to_vec());
+    for element in raw.split(|byte| *byte == b':') {
+        let mut candidate: Vec<u8> = if element.is_empty() {
+            b".".to_vec()
+        } else {
+            element.to_vec()
+        };
+        if candidate.last() != Some(&b'/') {
+            candidate.push(b'/');
+        }
+        candidate.extend_from_slice(program.as_bytes());
+        if let Ok(candidate) = CString::new(candidate) {
+            out.push(candidate);
+        }
+    }
+    if out.is_empty() {
+        out.push(program.clone());
+    }
+    out
+}
+
 /// Nanoseconds since this supervisor started, on the §6.4 continuous clock.
 ///
 /// jail-v1 §13.1 fixes one base for every `monotonic_ns` in the trace, from
 /// every source: on Linux it is `CLOCK_BOOTTIME` at supervisor start, so
-/// suspend counts and wall-clock adjustments do not move it. Platforms that
-/// only refuse execution label their refusal-path notes with a monotonic
-/// fallback; no execution claim rides on it.
+/// suspend counts and wall-clock adjustments do not move it. Native macOS
+/// uses mach_continuous_time for the same reason.
 #[must_use]
 pub fn elapsed_since_start_ns() -> u128 {
     #[cfg(target_os = "linux")]
     {
         u128::from(linux::clock::supervisor_elapsed_ns())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let start = MACOS_START.get_or_init(macos::es::continuous_time_ns);
+        u128::from(macos::es::continuous_time_ns().saturating_sub(*start))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         FALLBACK_START
             .get_or_init(std::time::Instant::now)
@@ -53,13 +100,17 @@ pub fn mark_supervisor_start() {
     {
         let _ = linux::clock::mark_supervisor_start();
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    let _ = MACOS_START.get_or_init(macos::es::continuous_time_ns);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = FALLBACK_START.get_or_init(std::time::Instant::now);
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+static MACOS_START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 static FALLBACK_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// A deadline on the supervisor's continuous clock
@@ -419,6 +470,9 @@ pub enum RunEvent {
         /// A safe reason.
         reason: String,
     },
+    /// An independent tool operator exited while its workload was running.
+    #[cfg(target_os = "macos")]
+    ToolBrokerLost,
     /// J16 (jail-macos.md §4.6): the guardian custodian was lost mid-run;
     /// the supervisor's custody continues and ends the tree alone. The stop
     /// this starts records `custodian_lost` as its cause.

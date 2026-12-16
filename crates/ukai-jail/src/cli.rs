@@ -21,6 +21,12 @@ use crate::records::{EvidenceMode, ObserveMode};
     about = "Run a command under an explicit policy and record what was applied.",
     disable_version_flag = true
 )]
+#[cfg_attr(
+    target_os = "macos",
+    command(
+        after_help = "Native agent shortcuts (from a Git checkout):\n  ukai claude                     Private copy, strict proxy and offline shell\n  ukai opencode run \"task\"        Same boundary with OpenCode 2\n  ukai review                     Inspect the result before applying changes\nUse --shell-toolchain node (or python, go, rust, xcode) before client arguments.\nThe offline shell runs commands without further approval. Use --strict-proxy alone to omit it."
+    )
+)]
 pub struct Cli {
     /// The verb.
     #[command(subcommand)]
@@ -31,6 +37,9 @@ pub struct Cli {
 /// jail-v2's `tail` and `learn`.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Everyday development workflows.
+    #[command(flatten)]
+    Workflow(crate::workflow::Command),
     /// Prepare a boundary and run PROGRAM under it.
     Run(Box<RunArgs>),
     /// Replay an attempt's original journal, optionally following it live.
@@ -75,6 +84,18 @@ pub enum Command {
 /// jail-launch-and-summary.md §3.1): every built-in verb, clap's `help`
 /// and the hidden subcommands.
 pub const VERBS: &[&str] = &[
+    "try",
+    "install",
+    "test",
+    "dev",
+    "build",
+    "review",
+    "compare",
+    "sessions",
+    "recover",
+    "stop",
+    "cache",
+    "permissions",
     "run",
     "tail",
     "log",
@@ -189,6 +210,12 @@ pub struct DiffArgs {
 /// `ukai-jail apply [ATTEMPT_ID]`: merge changes from an `--isolate` run into the host workspace.
 #[derive(Debug, Args)]
 pub struct ApplyArgs {
+    /// Choose individual files at a terminal. Unchosen changes remain pending.
+    #[arg(long, short = 'i', conflicts_with = "only")]
+    pub interactive: bool,
+    /// Apply only this exact relative path (repeatable), leaving others pending.
+    #[arg(long, value_name = "PATH")]
+    pub only: Vec<String>,
     /// Attempt id; defaults to the latest pending isolated attempt for the workspace.
     #[arg(value_name = "ATTEMPT_ID")]
     pub attempt_id: Option<String>,
@@ -355,6 +382,9 @@ pub struct Selection {
 /// (§6.1). `doctor` takes the [`Selection`] alone.
 #[derive(Debug, Default, Args)]
 pub struct PolicyArgs {
+    /// Native development grants and restrictions.
+    #[command(flatten)]
+    pub development: crate::workflow::Development,
     /// The selected policy and roots.
     #[command(flatten)]
     pub selection: Selection,
@@ -364,6 +394,10 @@ pub struct PolicyArgs {
     /// Grant a visible read-only path.
     #[arg(long = "ro", value_name = "PATH")]
     pub ro: Vec<PathBuf>,
+    /// On native macOS, allow programs in private, disposable build output
+    /// (Cargo target, SwiftPM build directory and build TMPDIR) to execute.
+    #[arg(long)]
+    pub build_exec: bool,
     /// Deny reads beneath a path.
     #[arg(long = "deny-read", value_name = "PATH")]
     pub deny_read: Vec<PathBuf>,
@@ -376,9 +410,19 @@ pub struct PolicyArgs {
     /// Observation mode; the default is `off` (chokepoint mode: proxy and
     /// limits enforced, syscall tracing off). Pass `--trace` or `--observe on`
     /// to attach the ptrace closed-set observer.
+    #[cfg_attr(
+        target_os = "macos",
+        arg(
+            help = "Native Endpoint Security observation defaults to on. The Linux guest defaults to off."
+        )
+    )]
     #[arg(long, value_name = "on|off", value_enum)]
     pub observe: Option<Observe>,
     /// Attach the ptrace syscall observer (shorthand for `--observe on`).
+    #[cfg_attr(
+        target_os = "macos",
+        arg(help = "Enable observation for the selected backend")
+    )]
     #[arg(long, conflicts_with = "observe")]
     pub trace: bool,
     /// Evidence mode; the default is `strict`.
@@ -398,7 +442,9 @@ pub struct PolicyArgs {
     pub in_place: bool,
     /// Enable a host language toolchain preset read-only with scratch caches
     /// (never mounts user credentials such as ~/.npmrc or ~/.cargo/credentials*).
-    #[arg(long = "toolchain", value_name = "rust|python|node|go", value_enum)]
+    #[cfg_attr(target_os = "macos", arg(value_name = "rust|python|node|go|xcode"))]
+    #[cfg_attr(not(target_os = "macos"), arg(value_name = "rust|python|node|go"))]
+    #[arg(long = "toolchain", value_enum)]
     pub toolchain: Vec<crate::toolchains::ToolchainPreset>,
     /// Allow TLS-only access to an opt-in package registry group (`agent` profile only).
     #[arg(long = "registry", value_name = "crates|pypi|npm|go", value_enum)]
@@ -480,6 +526,9 @@ impl From<Evidence> for EvidenceMode {
 /// `ukai-jail run`.
 #[derive(Debug, Args)]
 pub struct RunArgs {
+    /// Refuse if the resolved policy differs from this approved digest.
+    #[arg(long, hide = true)]
+    pub expect_policy: Option<String>,
     /// Policy selection and overrides.
     #[command(flatten)]
     pub policy: PolicyArgs,
@@ -531,8 +580,7 @@ pub struct RunArgs {
     )]
     #[arg(long = "lifetime", value_name = "kernel-bound", value_parser = ["kernel-bound"])]
     pub lifetime_boundary: Option<String>,
-    /// Explicitly require the macOS warm microVM backend (selected automatically
-    /// whenever a prepared VM image is installed).
+    /// Run in the installed Linux microVM instead of on native macOS.
     #[cfg(target_os = "macos")]
     #[arg(long = "vm")]
     pub vm: bool,
@@ -564,11 +612,9 @@ impl RunArgs {
     }
 }
 
-/// J12: the argv `ukai-jail NAME [ARG]...` stands for, exactly `ukai-jail run
-/// --launch NAME --from-path -- ARG...` (§3.1). `args` is the process argv;
-/// `None` when its first word is a built-in verb, an option, or nothing,
-/// which clap parses as before. The alias parses no jail option: every word
-/// after `NAME` is the agent's.
+/// Expand leading Ukai flags only. The separator hands the rest to the client.
+/// Mac shortcuts keep their private workspace and provider binding even when
+/// a caller only supplies vendor arguments. Long-form runs remain explicit.
 #[must_use]
 pub fn alias_argv(args: &[OsString]) -> Option<Vec<OsString>> {
     let first = args.get(1)?;
@@ -582,15 +628,66 @@ pub fn alias_argv(args: &[OsString]) -> Option<Vec<OsString>> {
         OsString::from("--launch"),
         first.clone(),
         OsString::from("--from-path"),
-        OsString::from("--"),
     ];
-    argv.extend(args[2..].iter().cloned());
+    let mut rest = &args[2..];
+    let mut strict = false;
+    while let Some(word) = rest.first().and_then(|s| s.to_str()) {
+        let n = match word.split_once('=').map_or(word, |(name, _)| name) {
+            "--isolate" | "--strict-proxy" | "--agent-shell" => 1,
+            "--strict-vault" => {
+                strict = true;
+                1
+            }
+            "--tool" if !strict => break,
+            "--shell-toolchain" | "--tool" | "--vault-ttl" | "--vault-uses" | "--vault-origin"
+            | "--vault-path" => {
+                if word.contains('=') {
+                    1
+                } else {
+                    2.min(rest.len())
+                }
+            }
+            "--" => {
+                rest = &rest[1..];
+                break;
+            }
+            _ => break,
+        };
+        argv.extend(rest[..n].iter().cloned());
+        rest = &rest[n..];
+    }
+    #[cfg(target_os = "macos")]
+    if matches!(word, Some("claude" | "opencode")) && !strict {
+        let has = |flag: &str| argv[5..].iter().any(|arg| arg == flag);
+        let isolate = has("--isolate");
+        let proxy = has("--strict-proxy");
+        let shell = has("--agent-shell");
+        let info = matches!(
+            rest.first().and_then(|s| s.to_str()),
+            Some("--version" | "-v" | "--help" | "-h")
+        );
+        if !isolate {
+            argv.push("--isolate".into());
+        }
+        if !proxy {
+            argv.push("--strict-proxy".into());
+            if !shell && !info {
+                argv.push("--agent-shell".into());
+            }
+        }
+    }
+    argv.push("--".into());
+    argv.extend(rest.iter().cloned());
     Some(argv)
 }
 
 /// `ukai-jail explain`.
 #[derive(Debug, Args)]
 pub struct ExplainArgs {
+    /// Inspect the installed Linux microVM instead of native macOS.
+    #[cfg(target_os = "macos")]
+    #[arg(long)]
+    pub vm: bool,
     /// Policy selection and overrides.
     #[command(flatten)]
     pub policy: PolicyArgs,
@@ -611,6 +708,10 @@ pub struct ExplainArgs {
 /// current directory as the workspace).
 #[derive(Debug, Args)]
 pub struct DoctorArgs {
+    /// Inspect the installed Linux microVM instead of native macOS.
+    #[cfg(target_os = "macos")]
+    #[arg(long)]
+    pub vm: bool,
     /// The selected policy and roots, as `run` takes them.
     #[command(flatten)]
     pub selection: Selection,

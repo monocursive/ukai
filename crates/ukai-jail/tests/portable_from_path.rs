@@ -1735,17 +1735,18 @@ fn k43_doctor_reports_the_binding_hints_and_the_headless_claim() {
         None,
     );
     let stdout = text(&output.stdout);
-    assert!(
-        stdout.contains(
-            "program binding: a credential bound to `@program` is bound to the interpreter"
-        ),
-        "{stdout}\n{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.contains("credential first hint: store it with `ukai-jail credential set first`"),
-        "{stdout}"
-    );
+    let hint = "credential first hint: store it with `ukai-jail credential set first`";
+    assert!(stdout.contains(hint), "{stdout}");
+    let binding = "program binding: a credential bound to `@program` is bound to the interpreter";
+    if cfg!(target_os = "macos") {
+        assert!(
+            stdout.contains("native vault credentials are attempt-wide"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains(binding), "{stdout}");
+    } else {
+        assert!(stdout.contains(binding), "{stdout}");
+    }
     assert!(
         stdout.contains("interactive_sessions unrecorded"),
         "{stdout}"

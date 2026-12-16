@@ -519,9 +519,8 @@ impl Origins {
         table.enabled = enabled;
         table.limit = limit.min(MAX_PINNED);
     }
-    /// Disables the Linux `UKAIPID2` bridge preamble for macOS host-side VM
-    /// proxy streams, where connections arrive directly over a private
-    /// per-attempt vsock tunnel rather than a Linux sealed bridge.
+    /// macOS authenticates the attempt by a private VM transport or
+    /// per-attempt proxy authentication. Neither emits Linux PID preambles.
     #[cfg(target_os = "macos")]
     pub(crate) fn disable_preamble(&self) {
         let mut table = self.table();

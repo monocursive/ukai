@@ -248,6 +248,39 @@ pub fn start_with_vault(
         resolver,
         auth,
     } = config;
+    let shared = configure(rules, budgets, resolver, auth, sink, vault)?;
+    // Accept only when poll says a connection is pending; a nonblocking
+    // listener keeps a vanished connection from blocking the loop.
+    listener.set_nonblocking(true)?;
+    let (wake, wake_reader) = UnixStream::pair()?;
+    let (done_tx, done_rx) = mpsc::channel();
+    let accept_shared = Arc::clone(&shared);
+    let serving = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let serving_flag = Arc::clone(&serving);
+    thread::Builder::new()
+        .name("ukai-proxy-accept".to_owned())
+        .spawn(move || {
+            accept_loop(&accept_shared, &listener, &wake_reader);
+            serving_flag.store(false, Ordering::SeqCst);
+            drop(listener);
+            let _ = done_tx.send(());
+        })?;
+    Ok(ProxyHandle {
+        shared,
+        wake: Some(wake),
+        accept_done: Some(done_rx),
+        serving,
+    })
+}
+
+fn configure(
+    rules: Rules,
+    budgets: Budgets,
+    resolver: Arc<dyn Resolver + Send + Sync>,
+    auth: Option<ProxyAuth>,
+    sink: Arc<dyn ProxySink>,
+    vault: Option<Arc<crate::vault::Vault>>,
+) -> io::Result<Arc<Shared>> {
     let deadline_ok = |deadline: Duration| !deadline.is_zero() && deadline <= MAX_DEADLINE;
     if budgets.max_connections == 0
         || budgets.relay_chunk() == 0
@@ -284,11 +317,7 @@ pub fn start_with_vault(
             }
         }
     }
-    // Accept only when poll says a connection is pending; a nonblocking
-    // listener keeps a vanished connection from blocking the loop.
-    listener.set_nonblocking(true)?;
-    let (wake, wake_reader) = UnixStream::pair()?;
-    let shared = Arc::new(Shared {
+    Ok(Arc::new(Shared {
         vault,
         rules,
         budgets,
@@ -300,28 +329,65 @@ pub fn start_with_vault(
         settled: Condvar::new(),
         active: AtomicUsize::new(0),
         next_id: AtomicU64::new(1),
-    });
-    let (done_tx, done_rx) = mpsc::channel();
-    let accept_shared = Arc::clone(&shared);
-    let serving = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let serving_flag = Arc::clone(&serving);
-    thread::Builder::new()
-        .name("ukai-proxy-accept".to_owned())
-        .spawn(move || {
-            accept_loop(&accept_shared, &listener, &wake_reader);
-            serving_flag.store(false, Ordering::SeqCst);
-            drop(listener);
-            let _ = done_tx.send(());
-        })?;
-    Ok(ProxyHandle {
-        shared,
-        wake: Some(wake),
-        accept_done: Some(done_rx),
-        serving,
-    })
+    }))
+}
+
+/// The native bridge and proxy share a supervisor. Hand over a private
+/// socket pair per connection, avoiding both path re-resolution and the
+/// Darwin Unix socket path limit. Admission, authentication and settlement
+/// use the same machinery as a connection accepted from the Linux bridge.
+#[cfg(target_os = "macos")]
+pub(crate) fn start_native(
+    rules: Rules,
+    auth: ProxyAuth,
+    sink: Arc<dyn ProxySink>,
+    vault: Option<Arc<crate::vault::Vault>>,
+) -> io::Result<(
+    ProxyHandle,
+    impl Fn() -> io::Result<UnixStream> + Send + Sync + 'static,
+)> {
+    let shared = configure(
+        rules,
+        Budgets::default(),
+        Arc::new(super::SystemResolver::new(16)),
+        Some(auth),
+        sink,
+        vault,
+    )?;
+    let proxy = ProxyHandle {
+        shared: Arc::clone(&shared),
+        wake: None,
+        accept_done: None,
+        serving: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+    };
+    Ok((proxy, move || {
+        let (upstream, client) = UnixStream::pair()?;
+        if !dispatch(&shared, client) {
+            return Err(io::Error::from(io::ErrorKind::ConnectionAborted));
+        }
+        Ok(upstream)
+    }))
 }
 
 impl ProxyHandle {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn vault_details(&self) -> Option<serde_json::Value> {
+        self.shared.vault.as_ref().map(|v| v.details())
+    }
+
+    /// Sample the reservation counter after in-flight proxy work has
+    /// drained. The handle is consumed by stop, so retain the vault only
+    /// for the duration of this call and return its public details.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn stop_with_vault(
+        self,
+        budget: Duration,
+    ) -> (ProxySummary, Option<serde_json::Value>) {
+        let vault = self.shared.vault.clone();
+        let summary = self.stop(budget);
+        (summary, vault.map(|v| v.details()))
+    }
+
     // A proxy that stopped serving is a recorded fact (§10)
     /// Whether the accept loop still runs. It stops on [`ProxyHandle::stop`]
     /// and when its listener is no longer listening (shut down by anything),
@@ -354,6 +420,9 @@ impl ProxyHandle {
         // listener's path, which the caller may already have removed.
         if let Some(mut wake) = self.wake.take() {
             let _ = wake.write_all(b"s");
+        } else {
+            // The in-process connector is closed by the registry lock above.
+            self.serving.store(false, Ordering::SeqCst);
         }
     }
 
@@ -375,7 +444,7 @@ impl ProxyHandle {
                 Some(left) => done.recv_timeout(left).is_ok(),
                 None => done.recv().is_ok(),
             },
-            None => false,
+            None => !self.serving(),
         };
         let mut accounting = lock(&self.shared.accounting);
         while accounting.missing() > 0 {
@@ -399,7 +468,7 @@ impl ProxyHandle {
 
 impl Drop for ProxyHandle {
     fn drop(&mut self) {
-        if self.wake.is_some() {
+        if self.wake.is_some() || self.serving() {
             self.begin_stop();
         }
     }
@@ -458,16 +527,23 @@ fn accept_loop(shared: &Arc<Shared>, listener: &UnixListener, wake: &UnixStream)
         };
         // macOS hands out accepted sockets with the listener's O_NONBLOCK.
         let _ = stream.set_nonblocking(false);
-        let accepted_at = Instant::now();
-        let client = Arc::new(stream);
-        match shared.admit(&client) {
-            Admission::Stopping => return,
-            Admission::Overload(id) => {
-                refuse_inline(shared, &client, id, accepted_at, Reason::Overload);
-            }
-            Admission::Admitted(id) => spawn_handler(shared, client, id, accepted_at),
+        if !dispatch(shared, stream) {
+            return;
         }
     }
+}
+
+fn dispatch(shared: &Arc<Shared>, stream: UnixStream) -> bool {
+    let accepted_at = Instant::now();
+    let client = Arc::new(stream);
+    match shared.admit(&client) {
+        Admission::Stopping => return false,
+        Admission::Overload(id) => {
+            refuse_inline(shared, &client, id, accepted_at, Reason::Overload);
+        }
+        Admission::Admitted(id) => spawn_handler(shared, client, id, accepted_at),
+    }
+    true
 }
 
 /// Waits 10 ms on the wake channel; `true` when stop woke it.

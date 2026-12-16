@@ -1205,7 +1205,8 @@
           "binding": {
             "enum": [
               "program",
-              "attempt"
+              "attempt",
+              "first_agent_exec"
             ]
           },
           "digest": {

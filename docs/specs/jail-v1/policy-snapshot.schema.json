@@ -12,6 +12,120 @@
         "none"
       ]
     },
+    "development": {
+      "type": "object",
+      "properties": {
+        "strict_vault": { "const": true },
+        "strict_proxy": { "const": true },
+        "agent_shell": { "const": true },
+        "shell_toolchain": { "enum": ["node","go","python","rust","xcode"] },
+        "codex_preferences": { "const": true },
+        "opencode_port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+        "opencode_client": { "const": true },
+        "tools": {
+          "type": "array", "minItems": 1, "maxItems": 16,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["name", "argv", "toolchain", "write", "allow_host"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,48}$" },
+              "argv": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+              "toolchain": { "enum": [null, "node", "go", "xcode", "rust", "python"] },
+              "write": { "type": "boolean" },
+              "allow_host": { "type": "array", "maxItems": 16, "items": { "type": "string" } }
+            }
+          }
+        },
+        "listen": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "connect": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "uniqueItems": true,
+          "maxItems": 32
+        },
+        "cache": {
+          "type": "boolean"
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^att_[0-9a-f-]{36}$"
+        },
+        "limits": {
+          "type": "object",
+          "properties": {
+            "vault_ttl": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "vault_uses": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "vault_origin": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            },
+            "vault_path": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "vault_ttl",
+            "vault_uses",
+            "vault_origin",
+            "vault_path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "dependentRequired": {
+        "tools": ["strict_vault"],
+        "strict_proxy": ["strict_vault"],
+        "agent_shell": ["strict_proxy"],
+        "shell_toolchain": ["agent_shell"],
+        "codex_preferences": ["strict_proxy"],
+        "opencode_port": ["strict_proxy"]
+      },
+      "allOf": [
+        { "not": { "required": ["strict_proxy", "tools"] } },
+        { "not": { "required": ["strict_vault", "opencode_client"] } }
+      ],
+      "required": [
+        "listen",
+        "connect",
+        "cache",
+        "from",
+        "limits"
+      ],
+      "additionalProperties": false
+    },
     "profile_version": {
       "const": 1
     },
@@ -175,6 +289,7 @@
     "filesystem": {
       "type": "object",
       "properties": {
+        "build_exec": { "const": true },
         "read_write": {
           "type": "array",
           "items": {
@@ -990,6 +1105,23 @@
   "$id": "urn:ukai:schema:jail-policy-snapshot:1",
   "title": "Canonical jail policy snapshot v1",
   "allOf": [
+    {
+      "if": { "required": ["development"] },
+      "then": { "properties": { "platform": { "const": "macos" } } }
+    },
+    {
+      "if": { "properties": { "filesystem": { "required": ["build_exec"] } } },
+      "then": {
+        "properties": {
+          "platform": { "const": "macos" },
+          "roots": {
+            "properties": {
+              "scratch": { "properties": { "kind": { "const": "managed" } } }
+            }
+          }
+        }
+      }
+    },
     {
       "$comment": "J14 \u00a74.7: launch.state_discard is present exactly when the vendor state is persistent.",
       "if": {

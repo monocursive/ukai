@@ -122,6 +122,7 @@ struct Pass<'a> {
     /// J16 (jail-macos.md §4.9): this pass abandons its attempt, the one
     /// named on the command line.
     abandon: bool,
+    automatic: bool,
 }
 
 fn state_access(path: &Path, detail: impl std::fmt::Display) -> JailError {
@@ -279,6 +280,7 @@ pub fn gc_with(
         options,
         dry_run: args.dry_run,
         abandon: abandon.is_some(),
+        automatic: false,
     };
     for name in names {
         let entry = visit(&pass, &name, &mut meter, &mut report.incomplete);
@@ -316,6 +318,142 @@ pub fn gc_with(
     report.budget.charged = meter.charged;
     report.budget.exhausted = meter.remaining() == 0;
     Ok(report)
+}
+
+/// Reuse the normal lease, budget and cleanup path. Only an independently
+/// corroborated guardian drain can be acted on by an unattended pass.
+pub(super) fn recover_one(
+    data_dir: &Path,
+    host: &dyn Host,
+    id: &AttemptId,
+    remaining: &mut usize,
+) -> bool {
+    let attempts = data_dir.join("attempts");
+    if *remaining == 0
+        || state::check_state_dir(data_dir).is_err()
+        || state::check_state_dir(&attempts).is_err()
+    {
+        return false;
+    }
+    let pass = Pass {
+        data_dir,
+        attempts: &attempts,
+        host,
+        options: Options::DEFAULT,
+        dry_run: false,
+        abandon: false,
+        automatic: true,
+    };
+    let mut meter = Meter {
+        max: *remaining,
+        charged: 0,
+    };
+    let mut incomplete = Vec::new();
+    let entry = visit(&pass, id.as_str().as_ref(), &mut meter, &mut incomplete);
+    *remaining = meter.remaining();
+    incomplete.is_empty()
+        && entry.recorded.iter().any(|a| a == "gc_custody_verified")
+        && entry.recorded.iter().any(|a| a == "gc_finished")
+}
+
+fn corroborated(record: &[u8], identity: &[u8], registered: &[u8], boot: &str, pid: u32) -> bool {
+    use serde_json::Value;
+    let (Ok(r), Ok(i)) = (
+        serde_json::from_slice::<Value>(record),
+        serde_json::from_slice::<Value>(identity),
+    ) else {
+        return false;
+    };
+    let token = |v: &Value| serde_json::from_value::<[u32; 8]>(v.clone()).ok();
+    let Ok(reg) = serde_json::from_slice::<Value>(registered) else {
+        return false;
+    };
+    let process = &reg["boundary"]["process"]["identity"];
+    let Some(launcher) = token(&r["launcher_first_token"]) else {
+        return false;
+    };
+    let hex = launcher
+        .iter()
+        .map(|w| format!("{w:08x}"))
+        .collect::<Vec<_>>()
+        .join("");
+    process["kind"] == "macos_audit_token"
+        && process["value"]["boot_session"] == boot
+        && process["value"]["token"] == hex
+        && launcher[5] == pid
+        && pid > 1
+        && !boot.is_empty()
+        && r["schema"] == "ukai.jail.guardian-record/1"
+        && i["schema"] == "ukai.jail.guardian-identity/1"
+        && r["boot_session"] == boot
+        && i["boot_session"] == boot
+        && r["own_token"] == i["own_token"]
+        && token(&r["own_token"]).is_some_and(|t| t[5] > 1)
+        && r["guard_armed"] == true
+        && r["drained"] == true
+        && r.get("reason") == Some(&Value::Null)
+}
+
+#[test]
+fn unattended_recovery_requires_matching_durable_evidence() {
+    use serde_json::json;
+    let own = [0, 1, 2, 3, 4, 50, 6, 7];
+    let r = json!({"schema":"ukai.jail.guardian-record/1","boot_session":"b","own_token":own,
+        "launcher_first_token":[0,1,2,3,4,51,6,8],"guard_armed":true,"drained":true,"reason":null});
+    let i = json!({"schema":"ukai.jail.guardian-identity/1","boot_session":"b","own_token":own});
+    let reg = json!({"boundary":{"process":{"identity":{"kind":"macos_audit_token",
+        "value":{"boot_session":"b","token":"0000000000000001000000020000000300000004000000330000000600000008"}}}}});
+    let check = |v: &serde_json::Value| {
+        corroborated(
+            v.to_string().as_bytes(),
+            i.to_string().as_bytes(),
+            reg.to_string().as_bytes(),
+            "b",
+            51,
+        )
+    };
+    assert!(check(&r));
+    for (field, value) in [
+        ("guard_armed", json!(false)),
+        ("reason", json!("gap")),
+        ("drained", json!(false)),
+        ("boot_session", json!("other")),
+        ("own_token", json!([0, 1, 2, 3, 4, 50, 6, 8])),
+        ("launcher_first_token", json!([0, 1, 2, 3, 4, 51, 6, 9])),
+    ] {
+        let mut bad = r.clone();
+        bad[field] = value;
+        assert!(!check(&bad), "{field}");
+    }
+}
+
+/// Only a native isolated launch has a complete private baseline. Recover
+/// its diff against that baseline, never by reading a changed checkout.
+fn recover_overlay(dir: &AttemptDir, id: &str) -> Result<(), String> {
+    let path = dir.policy_path();
+    state::check_state_file(&path).map_err(|e| e.message)?;
+    let bytes = state::read_capped(&path, RECORD_MAX)
+        .map_err(|e| e.to_string())?
+        .ok_or("missing policy")?;
+    let policy: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let snapshot = &policy["snapshot"];
+    let overlay = dir.root().join(crate::overlay::OVERLAY_DIR_NAME);
+    if snapshot["platform"] != "macos"
+        || snapshot["filesystem"]["workspace_mode"] != "isolated"
+        || [&overlay, &overlay.join("upper"), &overlay.join("baseline")]
+            .iter()
+            .any(|p| !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+    {
+        return Err("retained unfinished private workspace without a verified baseline".into());
+    }
+    let workspace = snapshot["roots"]["workspace"]
+        .as_str()
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .ok_or("missing workspace")?;
+    crate::overlay::finalize_attempt(dir.root(), id, workspace)
+        .map(|_| ())
+        .map_err(|e| e.message)
 }
 
 /// One name read from `attempts/`.
@@ -448,12 +586,40 @@ fn visit(
     // never entered. Unreadable/malformed records cannot prove no guardian.
     let guardian_bytes = state::read_capped(&guardian_record_path(&dir), RECORD_MAX);
     let guardian_record_absent = matches!(guardian_bytes, Ok(None));
+    let identity_bytes =
+        state::read_capped(&dir.root().join(state::GUARDIAN_IDENTITY_NAME), RECORD_MAX);
+    let receipt = read_view(&dir.receipt_path(), RECORD_MAX, |bytes| {
+        parse_receipt(bytes, &display)
+    });
+    if pass.automatic {
+        let Ok(Some(registered)) = state::read_capped(&dir.state_path(), state::STATE_FILE_MAX)
+        else {
+            return entry;
+        };
+        if [
+            dir.receipt_path(),
+            dir.state_path(),
+            dir.root().join(state::GUARDIAN_IDENTITY_NAME),
+        ]
+        .iter()
+        .any(|path| state::check_state_file(path).is_err())
+        {
+            return entry;
+        }
+        let eligible = matches!((&state,&receipt,&guardian_bytes,&identity_bytes),
+            (Ok(st),Ok(Some(r)),Ok(Some(g)),Ok(Some(i))) if
+            !st.custody_released && st.os=="macos" && !r.proves_tree_end() && !r.tree_end.integrity_lost
+            && st.owner.as_ref().zip(r.target).is_some_and(|(o,t)|corroborated(g,i,&registered,&o.boot_id,t.pid)));
+        if !eligible {
+            return entry;
+        }
+    }
     let guardian_record = guardian_with_identity(
         guardian_bytes
             .ok()
             .flatten()
             .and_then(|bytes| parse_guardian_record(&bytes)),
-        state::read_capped(&dir.root().join(state::GUARDIAN_IDENTITY_NAME), RECORD_MAX)
+        identity_bytes
             .ok()
             .flatten()
             .and_then(|bytes| parse_guardian_identity(&bytes)),
@@ -461,9 +627,7 @@ fn visit(
     let facts = Facts {
         host: pass.host.identity(),
         state,
-        receipt: read_view(&dir.receipt_path(), RECORD_MAX, |bytes| {
-            parse_receipt(bytes, &display)
-        }),
+        receipt,
         owner: None,
         leaf: None,
         guardian_record,
@@ -483,6 +647,27 @@ fn visit(
         return entry;
     }
 
+    if pass.automatic && !matches!(decision.custody, CustodyStep::Verified) {
+        return entry;
+    }
+    #[cfg(target_os = "macos")]
+    if matches!(decision.custody, CustodyStep::Verified) {
+        for name in ["tools", "shells"] {
+            let tools = dir.root().join(name);
+            if !matches!(std::fs::symlink_metadata(&tools), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+                && !crate::platform::macos::strict::tools::all_verified(&tools)
+            {
+                entry.action = Action::Retained.as_str().to_owned();
+                entry.reason = "a separate tool attempt has no verified end".to_owned();
+                incomplete.push(format!("{display} (tool end unverified)"));
+                return entry;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if matches!(decision.custody, CustodyStep::Verified) && !pass.dry_run {
+        crate::platform::macos::strict::remove_stale_endpoint(&display);
+    }
     let done = reconcile(pass, &dir, &decision, meter, &mut entry);
     if let Some(failure) = &done.failure {
         incomplete.push(format!("{display} ({failure})"));
@@ -546,16 +731,22 @@ fn visit(
         entry.scratch = Some(format!("unknown: {why}"));
         incomplete.push(format!("{display} (scratch: {why})"));
     }
-    // Clean up orphaned `--isolate` overlay directories once the tree's end is
-    // verified: always remove `overlay/work` (kernel `0o000` work/work), and
-    // remove the entire `overlay/` tree if `overlay.json` was never finalized
-    // (crashed mid-run). Keep finalized pending `overlay/upper` for diff/apply.
+    // Keep unfinished native edits for review after a verified drain.
+    // Linux overlayfs retains its existing orphan cleanup path.
     let mut overlay_clean = true;
     if !dry_run && decision.owner_dead() && gc_verified {
         let overlay_dir = dir.root().join(crate::overlay::OVERLAY_DIR_NAME);
         let manifest_path = dir.root().join(crate::overlay::OVERLAY_MANIFEST_NAME);
         let work_dir = overlay_dir.join("work");
-        if std::fs::symlink_metadata(&overlay_dir).is_ok() {
+        if std::fs::symlink_metadata(&overlay_dir).is_ok()
+            && matches!(decision.custody, CustodyStep::Verified)
+            && !std::fs::symlink_metadata(&manifest_path).is_ok_and(|m| m.is_file())
+        {
+            if let Err(err) = recover_overlay(&dir, &display) {
+                overlay_clean = false;
+                incomplete.push(format!("{display} (retained overlay: {err})"));
+            }
+        } else if std::fs::symlink_metadata(&overlay_dir).is_ok() {
             let target = if std::fs::symlink_metadata(&manifest_path).is_ok() {
                 work_dir
             } else {
@@ -801,7 +992,7 @@ fn reconcile(
         CgroupStep::Nothing => done.cgroup_final = true,
         CgroupStep::Report(text) => entry.cgroup = Some(text.clone()),
         CgroupStep::Settled(text) => {
-            entry.cgroup = Some(text.clone());
+            entry.cgroup.get_or_insert_with(|| text.clone());
             done.cgroup_final = true;
         }
         CgroupStep::Terminate(_) if dry_run => {
@@ -1467,6 +1658,63 @@ fn combine(action: Action, reason: String, done: &Done) -> (Action, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn gc_reads_the_record_created_by_the_native_boundary() {
+        use crate::platform::macos::{boundary, custody::StopResult, guardian::record};
+        let temp = state::testing::private_tempdir();
+        let dir = AttemptDir::from_root(temp.path().to_path_buf());
+        assert!(
+            state::read_capped(&guardian_record_path(&dir), RECORD_MAX)
+                .unwrap()
+                .is_none()
+        );
+        let written_path = boundary::create_guardian_record(dir.root()).unwrap();
+        let empty = state::read_capped(&guardian_record_path(&dir), RECORD_MAX).unwrap();
+        assert_eq!(
+            empty,
+            Some(Vec::new()),
+            "a created record is not absent, even before delivery"
+        );
+        let mut own_token = [0; 8];
+        own_token[5] = 88;
+        own_token[7] = 3;
+        let emitted = record::from_stop_result(
+            &StopResult::Drained {
+                elapsed_ns: 1,
+                sweeps: 1,
+                signalled: 0,
+            },
+            record::StopFacts {
+                counts: [1, 2, 2],
+                guard_denials: 0,
+                started_at: 1,
+                ended_at: 2,
+                members_peak: 2,
+                guard_armed: true,
+                timing: Default::default(),
+            },
+            own_token,
+            [0; 8],
+            "same-boot".to_owned(),
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(written_path)
+            .unwrap();
+        record::deliver(&emitted, &mut file, &mut Vec::new()).unwrap();
+        let bytes = state::read_capped(&guardian_record_path(&dir), RECORD_MAX)
+            .unwrap()
+            .unwrap();
+        let read =
+            parse_guardian_record(&bytes).expect("gc must parse the guardian's actual wire format");
+        assert_eq!(read.drained, Some(true));
+        assert!(read.probeable());
+        assert_eq!(read.pid, Some(88));
+        assert_eq!(read.pidversion, Some(3));
+        assert_eq!(read.boot_session.as_deref(), Some("same-boot"));
+    }
 
     #[test]
     fn a_repeated_record_is_kept_once_with_a_count() {

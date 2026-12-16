@@ -34,7 +34,8 @@ class InstallerTests(unittest.TestCase):
     def assert_installed(self, report):
         self.assertEqual(native.bundle_files(self.installation.app), report['files'])
         self.assertEqual(self.installation.record(), report)
-        self.assertEqual(os.readlink(self.installation.link), self.installation.target)
+        self.assertEqual(self.installation.link.name, 'ukai')
+        self.assertEqual(self.installation.link_state(), 'owned')
         self.assertFalse(self.installation.journal.exists())
 
     def test_unsigned_requires_explicit_opt_in(self):
@@ -89,6 +90,46 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaisesRegex(native.Refused, 'unrelated'):
             self.installation.install(self.package, True)
         self.assertEqual(self.installation.link.read_text(), 'unrelated')
+
+    def test_literal_home_and_arguments(self):
+        home = self.root / "user's $HOME"
+        home.mkdir()
+        installation = install.Installation(home)
+        installation.install(self.package, True)
+        Path(installation.target).write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n')
+        args = ['hello world', '$HOME', '*', "don't", '']
+        output = subprocess.check_output([installation.link, *args], text=True)
+        self.assertEqual(output.splitlines(), [installation.target, *args])
+
+    def test_never_adopt_symlink_or_modified_script(self):
+        i = self.installation
+        i.bin.mkdir(parents=True)
+        i.link.symlink_to(i.target)
+        with self.assertRaisesRegex(native.Refused, 'unrelated'):
+            i.install(self.package, True)
+        i.link.unlink()
+        i.install(self.package, True)
+        i.link.write_text('#!/bin/sh\nexit 0\n')
+        i.remove()
+        self.assertTrue(i.link.is_file())
+
+    def test_signed_install_pins_publisher_and_ticket(self):
+        for team, state in [('OTHER12345', 'stapled'), (native.TEAM, 'not-submitted')]:
+            report = dict(self.first, signing='developer-id', team=team, notarization=state)
+            with patch.object(native, 'load_package', return_value=report), self.assertRaisesRegex(
+                    native.Refused, 'stapled Ukai'):
+                self.installation.install(self.package)
+        self.assertFalse(self.installation.app.exists())
+
+    def test_failed_native_launch_restores_upgrade(self):
+        i = self.installation
+        i.install(self.package, True)
+        report = dict(self.second, signing='developer-id', team=native.TEAM, notarization='stapled')
+        with patch.object(native, 'load_package', return_value=report), patch.object(
+                native, 'verify_signature'), patch.object(i, 'check_launch', side_effect=native.Refused('launch')):
+            with self.assertRaisesRegex(native.Refused, 'launch'):
+                i.install(self.second_path)
+        self.assert_installed(self.first)
 
     def test_remove_preserves_replacement_command(self):
         self.installation.install(self.package, True)
@@ -278,7 +319,7 @@ Installation(home, hook).install(package, True)
                 child.communicate()
 
     def test_signed_install_even_with_unsigned_flag_requires_apple_validation(self):
-        report = dict(self.first, signing='developer-id')
+        report = dict(self.first, signing='developer-id', team=native.TEAM, notarization='stapled')
         with patch.object(native, 'load_package', return_value=report), patch.object(
                 native, 'verify_signature', side_effect=native.Refused('Apple rejected')) as verify:
             with self.assertRaisesRegex(native.Refused, 'Apple rejected'):

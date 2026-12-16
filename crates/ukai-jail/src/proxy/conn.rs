@@ -322,6 +322,17 @@ fn approve(shared: &Shared, request: &http::Request) -> Result<Vec<IpAddr>, Reas
     // Step 2: resolve on the host, once.
     let answers = match &destination.host {
         Host::Ip(address) => vec![*address],
+        // Some stock agents always put loopback in NO_PROXY. For local
+        // providers only, a reserved .invalid hostname keeps those requests
+        // on the authenticated bridge. The host grant above and the literal
+        // IP:port grant below are BOTH required. Never consult external DNS.
+        #[cfg(target_os = "macos")]
+        Host::Name(name)
+            if name == "loopback.ukai.invalid"
+                && shared.vault.as_ref().is_some_and(|v| v.strict_proxy()) =>
+        {
+            vec![IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]
+        }
         Host::Name(name) => {
             let deadline = Instant::now() + shared.budgets.resolve_deadline;
             match shared.resolver.resolve(name, deadline) {

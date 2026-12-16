@@ -1642,10 +1642,8 @@ fn c02_a_replaced_vendor_state_directory_is_never_deleted() {
 /// refuses before any boundary, exactly as a plain `--profile agent` run is,
 /// and stages nothing first.
 ///
-/// macOS's native development gate refuses before probes when off; with
-/// `dev`, the missing ES capability refuses. Linux's probes run this test
-/// binary instead of `ukai-jail`, so `tree_termination` is missing. Every
-/// path refuses before staging. Each macOS gate case has its own process.
+/// The macOS test binary lacks the Endpoint Security entitlement. Linux
+/// probes run this test binary in place of ukai-jail and cannot confirm custody.
 #[test]
 fn an_agent_launch_profile_is_refused_before_staging_as_plain_agent_is() {
     let fixture = Fixture::new();
@@ -1696,7 +1694,7 @@ fn an_agent_launch_profile_is_refused_before_staging_as_plain_agent_is() {
         )
     };
     #[cfg(target_os = "macos")]
-    let (code, remediation) = (ErrorCode::UnsupportedPlatform, Remediation::Unsupported);
+    let (code, remediation) = (ErrorCode::MissingCapability, Remediation::Unsupported);
     #[cfg(not(target_os = "macos"))]
     let (code, remediation) = (ErrorCode::MissingCapability, Remediation::HostSetup);
     let stage = ukai_jail::records::ErrorStage::Probing;
@@ -1975,6 +1973,8 @@ fn doctor_readiness_needs_every_credential_and_reports_support_apart_from_it() {
     agent_profile(&fixture, &auth, &config);
     let ctx = fixture.context(Box::new(Sim::default()), Some(fixture.root.join("home")));
     let args = cli::DoctorArgs {
+        #[cfg(target_os = "macos")]
+        vm: false,
         selection: Selection {
             launch: Some("fixture".into()),
             ..Selection::default()

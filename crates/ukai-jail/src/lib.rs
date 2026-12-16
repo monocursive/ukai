@@ -97,3 +97,4 @@ pub(crate) mod test_evidence;
 pub mod toolchains;
 pub mod trace;
 pub(crate) mod vault;
+pub mod workflow;
