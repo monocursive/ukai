@@ -101,7 +101,7 @@
           "type": "string",
           "scope": "application",
           "default": "",
-          "description": "Absolute path of a trusted Ukai CLI. Defaults to the local Mac development app."
+          "description": "Absolute path of a trusted Ukai CLI. Uses the Mac app in ~/Applications first, then the local development build."
         }
       }
     }

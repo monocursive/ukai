@@ -133,18 +133,60 @@ pub fn system_entries() -> &'static SystemSetuid {
         roots.extend(
             super::sandbox::runtime_roots()
                 .into_iter()
-                .filter(|root| !root.starts_with("/System/Library")),
+                .filter(|root| root.starts_with("/usr")),
         );
         roots.sort();
         roots.dedup();
         let mut holes = Vec::new();
+        // Only fixed system paths can be prefetched. Runtime roots on the
+        // data volume and all operator grants are walked at preparation.
+        // Split the largest directory by child, using the same no-follow
+        // traversal as a serial scan. Preserve every unreadable path.
+        let mut jobs = Vec::new();
         for root in &roots {
-            let scan = scan_root_report(root);
+            if root == Path::new("/usr/share")
+                && std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir())
+                && let Ok(entries) = std::fs::read_dir(root)
+            {
+                for entry in entries {
+                    match entry {
+                        Ok(e) => jobs.push(e.path()),
+                        Err(_) => holes.push(root.clone()),
+                    }
+                }
+            } else {
+                jobs.push(root.clone());
+            }
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mut scans = Vec::new();
+            while let Some(root) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            {
+                scans.push(scan_root_report(root));
+            }
+            scans
+        };
+        // Bounded parallelism. If no workers can start, the calling thread
+        // still drains the whole queue. Never publish a partial worker result.
+        let scans = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..5)
+                .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+                .collect();
+            let mut scans = work();
+            for worker in workers {
+                scans.extend(worker.join().expect("system scan worker"));
+            }
+            scans
+        });
+        for scan in scans {
             for entry in scan.entries {
                 found.insert(entry.path.clone(), entry);
             }
             holes.extend(scan.holes);
         }
+        holes.sort();
+        holes.dedup();
         SystemSetuid {
             build: os_build_version().unwrap_or_default(),
             entries: found.into_values().collect(),
@@ -236,6 +278,25 @@ mod tests {
         let mut sorted = paths.clone();
         sorted.sort();
         assert_eq!(paths, sorted);
+    }
+
+    #[test]
+    fn parallel_scan_matches_serial_paths_modes_and_holes() {
+        let system = system_entries();
+        let mut entries = BTreeMap::new();
+        let mut holes = Vec::new();
+        for root in &system.roots {
+            assert!(root.starts_with("/usr") || SYSTEM_ROOTS.contains(&root.to_str().unwrap()));
+            let report = scan_root_report(root);
+            for item in report.entries {
+                entries.insert(item.path.clone(), item);
+            }
+            holes.extend(report.holes);
+        }
+        holes.sort();
+        holes.dedup();
+        assert_eq!(system.entries, entries.into_values().collect::<Vec<_>>());
+        assert_eq!(system.holes, holes);
     }
 
     #[test]

@@ -391,6 +391,10 @@ impl Guardian {
         match frame {
             Frame::LauncherToken(token) => {
                 self.launcher_token = Some(token);
+                // Ask G to deliver pending events now, while the launcher
+                // is blocked. A timeout is never proof of identity. The
+                // table and guard checks below still gate acknowledgement.
+                let _ = self.custody.drain(TICK_MS as u32);
                 self.token_wait_until =
                     Some(continuous_time_ns().saturating_add(TOKEN_BUDGET_MS * 1_000_000));
             }

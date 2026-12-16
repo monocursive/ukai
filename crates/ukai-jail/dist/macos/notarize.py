@@ -50,7 +50,7 @@ def staple(package, receipt_path, out, run=native.execute):
         run(['/usr/bin/xcrun', 'stapler', 'staple', app])
         native.verify_signature(app, report, run, distribution=True)
         report.update(notarization='stapled', notary_id=receipt['id'], files=native.bundle_files(app))
-        for name in ('native.py', 'install.py', 'notarize.py', 'README.md'):
+        for name in ('native.py', 'install.py', 'notarize.py', 'README.md', 'INSTALL.md'):
             shutil.copyfile(native.HERE / name, out / name)
         native.write_json(out / 'package.json', report)
         native.load_package(out)

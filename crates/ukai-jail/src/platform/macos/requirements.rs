@@ -175,7 +175,7 @@ fn run_with_timeout(
         match child.try_wait() {
             Ok(Some(status)) => return Some(Ok(status)),
             Ok(None) if started.elapsed() < timeout => {
-                std::thread::sleep(std::time::Duration::from_millis(25));
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
             Ok(None) => {
                 let _ = child.kill();

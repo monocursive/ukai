@@ -15,7 +15,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-import tomllib
+import zipfile
 
 BUNDLE_ID = 'com.monocursive.ouroboros.jail'
 ENTITLEMENT = 'com.apple.developer.endpoint-security.client'
@@ -165,6 +165,8 @@ def license_notices(repo, revision):
 
 
 def stage(binary, repo, out, release, number):
+    import tomllib  # Only staging needs 3.11. Install with Apple's developer tools Python.
+
     revision = git(repo, 'rev-parse', 'HEAD').decode().strip()
     require(re.fullmatch('[0-9a-f]{40}', revision), 'Source HEAD is not a full commit')
     require(not git(repo, 'status', '--porcelain', '--untracked-files=all'), 'Source worktree is not clean')
@@ -198,7 +200,7 @@ def stage(binary, repo, out, release, number):
         for name in files:
             path = Path(directory) / name
             path.chmod(0o755 if path == app / EXECUTABLE else 0o644)
-    for name in ('native.py', 'install.py', 'notarize.py', 'README.md'):
+    for name in ('native.py', 'install.py', 'notarize.py', 'README.md', 'INSTALL.md'):
         shutil.copyfile(HERE / name, out / name)
     result = {'schema': SCHEMA, 'provenance': provenance, 'signing': 'unsigned',
               'notarization': 'not-submitted', 'qualified': False, 'published': False,
@@ -320,7 +322,7 @@ def sign(source, out, profile, identity, run=execute):
                       profile_sha256=digest(raw_profile), notarization='not-submitted')
         verify_signature(app, report, run)
         report['files'] = bundle_files(app)
-        for name in ('native.py', 'install.py', 'notarize.py', 'README.md'):
+        for name in ('native.py', 'install.py', 'notarize.py', 'README.md', 'INSTALL.md'):
             shutil.copyfile(HERE / name, out / name)
         write_json(out / 'package.json', report)
         load_package(out)
@@ -329,6 +331,40 @@ def sign(source, out, profile, identity, run=execute):
         (out / 'package.json').unlink(missing_ok=True)
         raise
     return report
+
+
+def archive(package, output):
+    """Package only an accepted app and the minimum installer. No Apple account access."""
+    report = load_package(package)
+    require(report.get('team') == TEAM and report['signing'] == 'developer-id'
+            and report['notarization'] == 'stapled', 'Expected the stapled Monocursive candidate')
+    verify_signature(package / APP, report, distribution=True)
+    with tempfile.TemporaryDirectory(prefix='ukai-archive-') as name:
+        root = Path(name).resolve()
+        path = root / 'candidate.zip'
+        with zipfile.ZipFile(path, 'x') as bundle:
+            def put(relative, data, mode):
+                entry = zipfile.ZipInfo('Ukai/' + relative)
+                entry.create_system = 3
+                entry.external_attr = (stat.S_IFREG | mode) << 16
+                bundle.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
+
+            for item, meta in sorted(report['files'].items()):
+                data = read_regular(package / APP / item)
+                require(digest(data) == meta['sha256'], 'Bundle changed during archiving')
+                put(APP + '/' + item, data, meta['mode'])
+            put('package.json', read_regular(package / 'package.json'), 0o644)
+            for item in ('native.py', 'install.py', 'INSTALL.md'):
+                put(item, read_regular(HERE / item), 0o644)
+        unpacked = root / 'unpacked'
+        execute(['/usr/bin/ditto', '-x', '-k', path, unpacked], umask=0o022)
+        require(load_package(unpacked / 'Ukai') == report, 'Archive round trip changed the package')
+        verify_signature(unpacked / 'Ukai' / APP, report, distribution=True)
+        data = read_regular(path)
+        with output.open('xb') as stream:
+            stream.write(data)
+        return {'sha256': digest(data), 'release': report['provenance']['release'],
+                'qualified': False, 'published': False}
 
 
 def main():
@@ -346,8 +382,14 @@ def main():
     validation = commands.add_parser('validate')
     validation.add_argument('--package', type=Path, required=True)
     validation.add_argument('--distribution', action='store_true')
+    pack = commands.add_parser('archive')
+    pack.add_argument('--package', type=Path, required=True)
+    pack.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     try:
+        if args.action == 'archive':
+            print(json.dumps(archive(args.package, args.out)))
+            return
         if args.action == 'stage':
             report = stage(args.binary, args.source, args.out, args.version, args.build_number)
         elif args.action == 'sign':

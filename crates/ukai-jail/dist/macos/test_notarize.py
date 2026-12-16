@@ -23,7 +23,7 @@ class NotarizeTests(unittest.TestCase):
         (app / 'Contents/_CodeSignature').mkdir()
         (app / 'Contents/_CodeSignature/CodeResources').write_bytes(b'synthetic signature resources')
         (app / 'Contents/embedded.provisionprofile').write_bytes(b'synthetic profile')
-        self.report.update(signing='developer-id', team='TEAMID1234', files=native.bundle_files(app))
+        self.report.update(signing='developer-id', team=native.TEAM, files=native.bundle_files(app))
         native.write_json(self.package / 'package.json', self.report)
         self.receipt = self.root / 'receipt.json'
         native.write_json(self.receipt, {'schema': 'ukai.macos.notary/1', 'status': 'Accepted', 'id': 'fixture-id',
@@ -44,7 +44,9 @@ class NotarizeTests(unittest.TestCase):
             home = self.root / 'home'
             home.mkdir()
             installation = install.Installation(home)
-            installation.install(output)
+            with patch.object(installation, 'check_launch') as launch:
+                installation.install(output)
+            launch.assert_called_once_with(report)
         self.assertEqual((installation.app / 'Contents/CodeResources').read_bytes(), b'synthetic stapled ticket')
         self.assertEqual(report['notarization'], 'stapled')
         self.assertFalse(report['qualified'])

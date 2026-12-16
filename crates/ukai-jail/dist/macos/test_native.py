@@ -78,6 +78,13 @@ class DevelopmentSigningTests(unittest.TestCase):
 
 
 class NativeTests(unittest.TestCase):
+    def test_archive_rejects_unsigned_stage_before_any_external_check(self):
+        output = self.root / 'Ukai.zip'
+        with patch.object(native, 'verify_signature') as verify, self.assertRaises(native.Refused):
+            native.archive(self.package, output)
+        verify.assert_not_called()
+        self.assertFalse(output.exists())
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

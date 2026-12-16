@@ -15,24 +15,34 @@ from shell_agents import prepare, verify_run
 from stock_agents import options, require, write_profile
 
 
-def hosted_profile(root, name, source, prompt):
+def hosted_profile(root, name, source, prompt, provider='anthropic'):
     require(name in ('claude', 'opencode'), 'unsupported native agent')
-    host = 'api.anthropic.com'
+    require(provider == 'anthropic' or (name == 'opencode' and provider == 'openai'),
+            'unsupported provider for this client')
+    anthropic = provider == 'anthropic'
+    host = 'api.anthropic.com' if anthropic else 'api.openai.com'
     url = 'https://' + host
-    extras, args = options(name, url, prompt, True, shell=True)
+    extras, args = options(name, url, prompt, anthropic, shell=True)
     if name == 'claude':
+        # Exercise the native shortcut's own MCP restrictions.
+        args.remove('--restricted')
+        args.remove('--strict-mcp-config')
         args[args.index('--model') + 1] = 'claude-haiku-4-5-20251001'
         args[-1:-1] = ['--max-budget-usd', '0.40']
     else:
-        args[args.index('-m') + 1] = 'anthropic/claude-haiku-4-5-20251001'
-    return host, write_profile(root, name, url, extras, args, True, [host], source=source)
+        config = json.loads(extras['OPENCODE_CONFIG_CONTENT'])
+        config['permission'] = {'*': 'deny', 'edit': 'allow', 'read': 'allow'}
+        extras['OPENCODE_CONFIG_CONTENT'] = json.dumps(config)
+        args[args.index('-m') + 1] = ('anthropic/claude-haiku-4-5-20251001' if anthropic
+                                     else 'openai/gpt-5.4-mini')
+    return host, write_profile(root, name, url, extras, args, anthropic, [host], source=source)
 
 
-def check(root, app, name, credential):
+def check(root, app, name, credential, provider='anthropic'):
     binary = app / 'Contents/MacOS/ukai'
     sp.run(['/usr/bin/codesign', '--verify', '--strict', app], check=True)
     source, key = read_credential(credential)
-    run_direct(root, binary, name, source, key)
+    run_direct(root, binary, name, source, key, provider)
 
 
 def read_credential(credential):
@@ -55,7 +65,7 @@ def read_credential(credential):
     return source, key
 
 
-def run_direct(root, binary, name, source, key):
+def run_direct(root, binary, name, source, key, provider='anthropic'):
     kind = 'inventory'
     # Keep a real listener available to distinguish a sandbox denial from ECONNREFUSED.
     with socket.socket() as listener:
@@ -63,14 +73,11 @@ def run_direct(root, binary, name, source, key):
         listener.listen(1)
         port = listener.getsockname()[1]
         work, env, prompt = prepare(root, name, kind, port)
-        host, cmd = hosted_profile(root, name, source, prompt)
+        host, cmd = hosted_profile(root, name, source, prompt, provider)
         r = sp.run(
             [
                 binary,
                 name,
-                '--strict-proxy',
-                '--isolate',
-                '--agent-shell',
                 '--shell-toolchain',
                 'node',
                 '--vault-ttl',
@@ -147,13 +154,17 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', type=Path, required=True)
     parser.add_argument('--agent', choices=['claude', 'opencode'], required=True)
+    parser.add_argument('--provider', choices=['anthropic', 'openai'], default='anthropic')
     parser.add_argument('--credential', help='ID in ~/.config/ukai/credentials, never a secret')
     parser.add_argument('--allow-paid', action='store_true', required=True)
     args = parser.parse_args()
+    if args.provider == 'openai' and args.agent != 'opencode':
+        parser.error('Only OpenCode supports this OpenAI check')
     with tempfile.TemporaryDirectory(prefix='ukai-hosted-') as name:
         check(
             Path(name).resolve(),
             args.app.resolve(),
             args.agent,
-            args.credential or 'anthropic',
+            args.credential or args.provider,
+            args.provider,
         )

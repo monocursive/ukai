@@ -2290,6 +2290,9 @@ fn handshake(
     // failing step on stderr and its exit status here. Rule 6's report is
     // required, exactly once, before `ready`: the receipt records the
     // allowance the guardian applied, and there is no other source for it.
+    // While waiting for pipe input, let the ES delivery queue run without
+    // issuing a synchronization request on every poll. The required barrier
+    // after the launcher's blocked report still runs below.
     let mut ready = false;
     let mut allowance = None;
     let mut events = Vec::new();
@@ -2306,7 +2309,7 @@ fn handshake(
         if Instant::now() >= deadline {
             return Err(handshake_timeout());
         }
-        client.drain(TICK_MS);
+        std::thread::sleep(Duration::from_millis(1));
     }
     // The launcher's fork: the first event on S whose pid is not the
     // guardian's own (§4.2). The launcher's `blocked` on E rides alongside.
@@ -2363,7 +2366,7 @@ fn handshake(
                 if Instant::now() >= deadline {
                     return Err(handshake_timeout());
                 }
-                client.drain(TICK_MS);
+                std::thread::sleep(Duration::from_millis(1));
                 while let Some(poll) = client.poll_full() {
                     events.push(poll);
                 }
@@ -2379,7 +2382,7 @@ fn handshake(
         if Instant::now() >= deadline {
             return Err(handshake_timeout());
         }
-        client.drain(TICK_MS);
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

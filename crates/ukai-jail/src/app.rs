@@ -34,8 +34,8 @@ pub fn main() -> ExitCode {
     if let Some(code) = internal_subcommand() {
         return code;
     }
-    // J12 §3.1: `ukai-jail NAME [ARG]...` is exactly `ukai-jail run --launch
-    // NAME --from-path -- ARG...`; built-in verbs win, and a word that is
+    // Native agent aliases inject their policy before passing client arguments.
+    // Built-in verbs win, and a word that is
     // neither a verb nor a launch profile is a usage error naming both.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let cli = match crate::cli::alias_argv(&args) {
@@ -110,6 +110,16 @@ pub fn main() -> ExitCode {
             crate::diag!("ukai: OpenCode launch failed: {e}");
             ExitCode::from(125)
         });
+    }
+    #[cfg(target_os = "macos")]
+    if let Command::Run(run) = &cli.command
+        && !run.requests_vm()
+        && !run.label_only
+    {
+        // Overlap the sealed system scan with policy and workspace setup.
+        // The profile always waits for the same LazyLock, even if spawning
+        // failed. Operator descriptors were already acquired above.
+        let _ = std::thread::Builder::new().spawn(platform::macos::setuid::system_entries);
     }
     match cli.command {
         Command::Workflow(args) => crate::workflow::dispatch(&context, args),
