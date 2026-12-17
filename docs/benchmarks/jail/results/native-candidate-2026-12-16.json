@@ -1,0 +1,1629 @@
+{
+  "apple": {
+    "archive_sha256": "b36faf9e7222ceba7fa3ccf3e48d7c80cf13d95fa1a38e9bcedf0fc6adae1d82",
+    "id": "57763c41-d364-4035-b1b0-22f8202b73b7",
+    "package_sha256": "63826e867e8d8c1a7862939bb77cddf14b3fb891b0a06e83ff1f56e573061a8e",
+    "schema": "ukai.macos.notary/1",
+    "status": "Accepted"
+  },
+  "build": {
+    "build": {
+      "build": {
+        "debug_assertions": false,
+        "dirty": false,
+        "inputs": "sha256:2c6054dbaf36545f82d5574908a050d5022a5828e24a9727a56a3338e82595d9",
+        "opt_level": "3",
+        "revision": "716808f942dde474e7ccf258cb099647c4c7b0ab",
+        "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+        "target": "aarch64-apple-darwin"
+      },
+      "component": "ukai-jail",
+      "version": "0.2.0"
+    },
+    "build_number": 2,
+    "native_execution": "preview",
+    "qualification": "none; NC02/K104 and native workflows remain unsupported",
+    "release": "0.2.0-native.2",
+    "source_revision": "716808f942dde474e7ccf258cb099647c4c7b0ab",
+    "toolchain": "1.98.1"
+  },
+  "bundled_inventory": [
+    {
+      "agent": "claude",
+      "bootstrap": "stripped",
+      "child_checked": true,
+      "functional_cases": 6,
+      "network_denied": true,
+      "original_unchanged": true,
+      "provider": "api.anthropic.com",
+      "reservations": 3,
+      "shell_credentials": 0,
+      "shell_receipts": 1,
+      "task": "inventory",
+      "verified_trees": 3
+    },
+    {
+      "agent": "opencode",
+      "bootstrap": "stripped",
+      "child_checked": true,
+      "functional_cases": 6,
+      "network_denied": true,
+      "original_unchanged": true,
+      "provider": "api.anthropic.com",
+      "reservations": 5,
+      "shell_credentials": 0,
+      "shell_receipts": 1,
+      "task": "inventory",
+      "verified_trees": 4
+    }
+  ],
+  "cleanup": [
+    {
+      "case": "strict-proxy",
+      "child_operations_denied": 3,
+      "placements": 1,
+      "wrong_peers_denied": 1
+    },
+    {
+      "agents": 2,
+      "case": "concurrent",
+      "placements": 2,
+      "verified_trees": 4
+    },
+    {
+      "case": "strict",
+      "child_operations_denied": 3,
+      "placements": 1,
+      "verified_tools": 3,
+      "wrong_peers_denied": 2
+    },
+    {
+      "case": "operator-killed",
+      "drained_ms": 213,
+      "processes": 3
+    },
+    {
+      "case": "detached",
+      "drained_ms": 96,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "node",
+      "drained_ms": 206,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "pressure",
+      "drained_ms": 140,
+      "launchd": false,
+      "processes": 13
+    },
+    {
+      "case": "detached",
+      "drained_ms": 94,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "node",
+      "drained_ms": 194,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "pressure",
+      "drained_ms": 164,
+      "launchd": false,
+      "processes": 13
+    },
+    {
+      "case": "detached",
+      "drained_ms": 95,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "node",
+      "drained_ms": 212,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "pressure",
+      "drained_ms": 148,
+      "launchd": false,
+      "processes": 13
+    },
+    {
+      "case": "detached",
+      "drained_ms": 92,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "node",
+      "drained_ms": 194,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "pressure",
+      "drained_ms": 145,
+      "launchd": false,
+      "processes": 13
+    },
+    {
+      "case": "detached",
+      "drained_ms": 95,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "node",
+      "drained_ms": 197,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "pressure",
+      "drained_ms": 142,
+      "launchd": false,
+      "processes": 13
+    },
+    {
+      "case": "detached",
+      "drained_ms": 98,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "node",
+      "drained_ms": 216,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "pressure",
+      "drained_ms": 146,
+      "launchd": false,
+      "processes": 13
+    },
+    {
+      "case": "detached",
+      "drained_ms": 98,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "node",
+      "drained_ms": 172,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "pressure",
+      "drained_ms": 141,
+      "launchd": false,
+      "processes": 13
+    },
+    {
+      "case": "detached",
+      "drained_ms": 97,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "node",
+      "drained_ms": 200,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "pressure",
+      "drained_ms": 162,
+      "launchd": false,
+      "processes": 13
+    },
+    {
+      "case": "detached",
+      "drained_ms": 98,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "node",
+      "drained_ms": 212,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "pressure",
+      "drained_ms": 150,
+      "launchd": false,
+      "processes": 13
+    },
+    {
+      "case": "detached",
+      "drained_ms": 110,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "node",
+      "drained_ms": 197,
+      "launchd": false,
+      "processes": 2
+    },
+    {
+      "case": "pressure",
+      "drained_ms": 137,
+      "launchd": false,
+      "processes": 13
+    },
+    {
+      "case": "stalled",
+      "drained_ms": 5150,
+      "launchd": false,
+      "processes": 2
+    }
+  ],
+  "executable_sha256": "343c593223a4db18d3c25fb5913f6d610f03702cfb2dc23dc7b71be711bf96ef",
+  "host": "Apple Silicon, macOS 27.2.1 (26B131), SIP enabled",
+  "hosted": [
+    {
+      "inventory": {
+        "agent": "claude",
+        "bootstrap": "stripped",
+        "child_checked": true,
+        "functional_cases": 6,
+        "network_denied": true,
+        "original_unchanged": true,
+        "provider": "api.anthropic.com",
+        "reservations": 2,
+        "shell_credentials": 0,
+        "shell_receipts": 1,
+        "task": "inventory",
+        "verified_trees": 3
+      },
+      "replay": {
+        "batches": 100,
+        "client": "claude",
+        "deliveries": 4567,
+        "native_empty_trees": 1,
+        "offline": true,
+        "provider_requests": 0,
+        "seed": 20261216
+      },
+      "settlement": [
+        {
+          "agent": "claude",
+          "duration": 56.01,
+          "exit": 0,
+          "parents": 1,
+          "provider": "api.anthropic.com",
+          "task": "settlements"
+        },
+        {
+          "agent": "claude",
+          "bootstrap": "stripped",
+          "frontend_count": 0,
+          "full_key_found": false,
+          "model": "claude-haiku-4-5-20251001",
+          "native_empty_trees": 5,
+          "only_expected_file": true,
+          "original_unchanged": true,
+          "reservations": 5,
+          "shell_credentials": 0,
+          "shell_exit_codes": [
+            0,
+            1,
+            0,
+            1
+          ],
+          "shell_network": "none",
+          "stage": "agent"
+        },
+        {
+          "exit": 0,
+          "failed": [
+            "0"
+          ],
+          "native": true,
+          "passed": [
+            "12"
+          ],
+          "stage": "claude",
+          "tool_credentials": 0,
+          "tree_empty": true
+        },
+        {
+          "agent": "claude",
+          "result": "passed",
+          "sha256": "91331e423cb3b279bed3ed5c815958dd37b2abf8d8fa20cae8fc8aa70fc4b9ff",
+          "total_verified_trees": 6
+        }
+      ]
+    },
+    {
+      "inventory": {
+        "agent": "opencode",
+        "bootstrap": "stripped",
+        "child_checked": true,
+        "functional_cases": 6,
+        "network_denied": true,
+        "original_unchanged": true,
+        "provider": "api.anthropic.com",
+        "reservations": 2,
+        "shell_credentials": 0,
+        "shell_receipts": 1,
+        "task": "inventory",
+        "verified_trees": 4
+      },
+      "replay": {
+        "batches": 100,
+        "client": "opencode",
+        "deliveries": 4567,
+        "native_empty_trees": 1,
+        "offline": true,
+        "provider_requests": 0,
+        "seed": 20261216
+      },
+      "settlement": [
+        {
+          "agent": "opencode",
+          "duration": 21.27,
+          "exit": 0,
+          "parents": 1,
+          "provider": "api.anthropic.com",
+          "task": "settlements"
+        },
+        {
+          "agent": "opencode",
+          "bootstrap": "stripped",
+          "frontend_count": 1,
+          "full_key_found": false,
+          "model": "claude-haiku-4-5-20251001",
+          "native_empty_trees": 7,
+          "only_expected_file": true,
+          "original_unchanged": true,
+          "reservations": 6,
+          "shell_credentials": 0,
+          "shell_exit_codes": [
+            1,
+            0,
+            1,
+            0,
+            0
+          ],
+          "shell_network": "none",
+          "stage": "agent"
+        },
+        {
+          "exit": 0,
+          "failed": [
+            "0"
+          ],
+          "native": true,
+          "passed": [
+            "12"
+          ],
+          "stage": "opencode",
+          "tool_credentials": 0,
+          "tree_empty": true
+        },
+        {
+          "agent": "opencode",
+          "result": "passed",
+          "sha256": "c5ae6f916694a6943268edfb5631e285098cc81390c2444a01c5adbfd523bd00",
+          "total_verified_trees": 8
+        }
+      ]
+    },
+    {
+      "inventory": {
+        "agent": "opencode",
+        "bootstrap": "stripped",
+        "child_checked": true,
+        "functional_cases": 6,
+        "network_denied": true,
+        "original_unchanged": true,
+        "provider": "api.openai.com",
+        "reservations": 3,
+        "shell_credentials": 0,
+        "shell_receipts": 1,
+        "task": "inventory",
+        "verified_trees": 4
+      },
+      "replay": {
+        "batches": 100,
+        "client": "opencode",
+        "deliveries": 4567,
+        "native_empty_trees": 1,
+        "offline": true,
+        "provider_requests": 0,
+        "seed": 20261216
+      },
+      "settlement": [
+        {
+          "agent": "opencode",
+          "duration": 10.53,
+          "exit": 0,
+          "parents": 1,
+          "provider": "api.openai.com",
+          "task": "settlements"
+        },
+        {
+          "agent": "opencode",
+          "bootstrap": "stripped",
+          "frontend_count": 1,
+          "full_key_found": false,
+          "model": "openai/gpt-5.4-mini",
+          "native_empty_trees": 4,
+          "only_expected_file": true,
+          "original_unchanged": true,
+          "reservations": 4,
+          "shell_credentials": 0,
+          "shell_exit_codes": [
+            0,
+            1
+          ],
+          "shell_network": "none",
+          "stage": "agent"
+        },
+        {
+          "exit": 0,
+          "failed": [
+            "0"
+          ],
+          "native": true,
+          "passed": [
+            "12"
+          ],
+          "stage": "opencode",
+          "tool_credentials": 0,
+          "tree_empty": true
+        },
+        {
+          "agent": "opencode",
+          "result": "passed",
+          "sha256": "4c2a8d5aa746c3ab821fceda088bba0f01060ae5db7d683465ef1a07fcc7111b",
+          "total_verified_trees": 5
+        }
+      ]
+    }
+  ],
+  "incomplete": [
+    {
+      "agent": "opencode",
+      "duration": 115.08,
+      "exit": 1,
+      "parents": 1,
+      "provider": "api.anthropic.com",
+      "task": "settlements"
+    },
+    {
+      "interrupted": true,
+      "test": "Claude onboarding PTY Ctrl-C",
+      "verified_end": false
+    },
+    {
+      "test": "Verification interrupted by installer exercise",
+      "verified_result": false
+    }
+  ],
+  "installer": [
+    "remove",
+    "first install",
+    "interruption restored first build",
+    "upgrade",
+    "reinstall",
+    "remove preserved user data",
+    "changed ZIP refused"
+  ],
+  "latency": [
+    {
+      "cold_pair_ns": [
+        4390250,
+        211649625
+      ]
+    },
+    {
+      "budget_ms": 200,
+      "met": true,
+      "p50_ms": 135.346521,
+      "p95_ms": 144.009208,
+      "samples_ns": [
+        [
+          4143958,
+          154230916
+        ],
+        [
+          5343750,
+          147344791
+        ],
+        [
+          4515459,
+          143967792
+        ],
+        [
+          4482250,
+          148491458
+        ],
+        [
+          5248750,
+          141842583
+        ],
+        [
+          4105750,
+          139882042
+        ],
+        [
+          4143708,
+          147490083
+        ],
+        [
+          4398250,
+          133214334
+        ],
+        [
+          4117458,
+          142728292
+        ],
+        [
+          4048917,
+          140950541
+        ],
+        [
+          4238458,
+          139155208
+        ],
+        [
+          4084250,
+          137432792
+        ],
+        [
+          4281375,
+          136401375
+        ],
+        [
+          4408917,
+          135997334
+        ],
+        [
+          4917333,
+          139072833
+        ],
+        [
+          4591041,
+          135517458
+        ],
+        [
+          4906917,
+          137106542
+        ],
+        [
+          4465041,
+          138208458
+        ],
+        [
+          3965500,
+          135327292
+        ],
+        [
+          3949750,
+          141630750
+        ]
+      ],
+      "test": "startup"
+    },
+    {
+      "budget_ms": 20,
+      "met": true,
+      "p50_ms": 0.0195,
+      "p95_ms": 0.0335,
+      "samples_ns": [
+        [
+          43042,
+          65917
+        ],
+        [
+          50542,
+          47958
+        ],
+        [
+          28292,
+          56167
+        ],
+        [
+          22958,
+          38500
+        ],
+        [
+          20750,
+          63417
+        ],
+        [
+          19167,
+          32791
+        ],
+        [
+          20042,
+          59292
+        ],
+        [
+          17042,
+          57625
+        ],
+        [
+          13500,
+          36875
+        ],
+        [
+          18000,
+          44792
+        ],
+        [
+          19375,
+          44750
+        ],
+        [
+          17750,
+          41583
+        ],
+        [
+          20000,
+          41250
+        ],
+        [
+          19125,
+          35667
+        ],
+        [
+          22209,
+          40000
+        ],
+        [
+          19083,
+          38541
+        ],
+        [
+          18334,
+          50250
+        ],
+        [
+          18458,
+          51250
+        ],
+        [
+          19708,
+          40833
+        ],
+        [
+          20125,
+          42042
+        ],
+        [
+          16000,
+          38916
+        ],
+        [
+          16542,
+          49667
+        ],
+        [
+          16500,
+          36958
+        ],
+        [
+          16500,
+          44000
+        ],
+        [
+          17916,
+          35500
+        ],
+        [
+          17250,
+          51583
+        ],
+        [
+          18209,
+          33125
+        ],
+        [
+          16333,
+          42625
+        ],
+        [
+          16792,
+          35916
+        ],
+        [
+          19542,
+          41083
+        ],
+        [
+          17625,
+          42667
+        ],
+        [
+          16792,
+          40792
+        ],
+        [
+          16625,
+          42875
+        ],
+        [
+          17167,
+          40875
+        ],
+        [
+          17042,
+          41958
+        ],
+        [
+          16791,
+          45375
+        ],
+        [
+          16917,
+          36750
+        ],
+        [
+          17167,
+          31083
+        ],
+        [
+          17542,
+          34083
+        ],
+        [
+          16625,
+          47208
+        ],
+        [
+          16750,
+          43167
+        ],
+        [
+          17666,
+          41584
+        ],
+        [
+          17041,
+          42167
+        ],
+        [
+          17041,
+          36167
+        ],
+        [
+          17667,
+          37583
+        ],
+        [
+          17125,
+          32791
+        ],
+        [
+          17375,
+          37750
+        ],
+        [
+          16917,
+          34708
+        ],
+        [
+          17375,
+          52000
+        ],
+        [
+          20125,
+          50166
+        ],
+        [
+          17708,
+          44542
+        ],
+        [
+          17667,
+          28750
+        ],
+        [
+          19541,
+          41417
+        ],
+        [
+          20292,
+          46125
+        ],
+        [
+          19833,
+          37625
+        ],
+        [
+          18500,
+          32791
+        ],
+        [
+          18583,
+          43334
+        ],
+        [
+          19000,
+          34083
+        ],
+        [
+          18875,
+          32625
+        ],
+        [
+          18542,
+          36167
+        ],
+        [
+          19667,
+          45875
+        ],
+        [
+          21750,
+          24916
+        ],
+        [
+          20542,
+          44625
+        ],
+        [
+          18333,
+          32875
+        ],
+        [
+          29416,
+          40542
+        ],
+        [
+          31584,
+          41000
+        ],
+        [
+          32834,
+          33250
+        ],
+        [
+          21625,
+          28709
+        ],
+        [
+          37500,
+          42958
+        ],
+        [
+          21875,
+          29417
+        ],
+        [
+          22084,
+          34583
+        ],
+        [
+          20875,
+          29708
+        ],
+        [
+          21041,
+          42208
+        ],
+        [
+          20958,
+          47542
+        ],
+        [
+          20834,
+          38167
+        ],
+        [
+          21208,
+          35833
+        ],
+        [
+          21084,
+          30291
+        ],
+        [
+          19917,
+          41458
+        ],
+        [
+          19959,
+          35625
+        ],
+        [
+          22333,
+          34625
+        ],
+        [
+          20750,
+          29916
+        ],
+        [
+          20458,
+          43000
+        ],
+        [
+          21625,
+          42083
+        ],
+        [
+          20625,
+          34333
+        ],
+        [
+          21458,
+          36917
+        ],
+        [
+          20791,
+          35542
+        ],
+        [
+          21417,
+          35416
+        ],
+        [
+          20875,
+          40417
+        ],
+        [
+          21375,
+          37542
+        ],
+        [
+          19167,
+          35041
+        ],
+        [
+          18959,
+          52459
+        ],
+        [
+          21584,
+          34709
+        ],
+        [
+          19833,
+          47042
+        ],
+        [
+          17709,
+          29042
+        ],
+        [
+          17292,
+          43084
+        ],
+        [
+          16833,
+          30666
+        ],
+        [
+          17166,
+          33583
+        ],
+        [
+          16917,
+          33416
+        ],
+        [
+          17292,
+          41125
+        ],
+        [
+          15125,
+          38167
+        ],
+        [
+          23000,
+          39833
+        ],
+        [
+          19542,
+          41875
+        ],
+        [
+          22709,
+          33333
+        ],
+        [
+          18917,
+          31458
+        ],
+        [
+          17375,
+          42541
+        ],
+        [
+          16584,
+          41375
+        ],
+        [
+          15500,
+          40792
+        ],
+        [
+          15709,
+          35917
+        ],
+        [
+          15625,
+          32167
+        ],
+        [
+          16500,
+          44417
+        ],
+        [
+          17000,
+          29208
+        ],
+        [
+          16375,
+          41625
+        ],
+        [
+          23583,
+          37916
+        ],
+        [
+          20833,
+          44667
+        ],
+        [
+          18833,
+          41625
+        ],
+        [
+          16916,
+          39708
+        ],
+        [
+          16500,
+          32125
+        ],
+        [
+          16541,
+          36542
+        ],
+        [
+          21333,
+          40000
+        ],
+        [
+          17583,
+          51875
+        ],
+        [
+          17084,
+          44917
+        ],
+        [
+          16833,
+          47333
+        ],
+        [
+          17125,
+          36333
+        ],
+        [
+          17750,
+          32250
+        ],
+        [
+          18417,
+          33333
+        ],
+        [
+          18541,
+          37166
+        ],
+        [
+          18541,
+          31375
+        ],
+        [
+          18750,
+          35875
+        ],
+        [
+          18625,
+          40417
+        ],
+        [
+          17917,
+          44459
+        ],
+        [
+          16500,
+          39083
+        ],
+        [
+          18000,
+          43208
+        ],
+        [
+          24167,
+          46041
+        ],
+        [
+          19500,
+          37083
+        ],
+        [
+          21583,
+          42583
+        ],
+        [
+          19583,
+          44292
+        ],
+        [
+          19584,
+          36042
+        ],
+        [
+          19375,
+          35166
+        ],
+        [
+          20709,
+          62000
+        ],
+        [
+          20542,
+          42792
+        ],
+        [
+          17000,
+          40291
+        ],
+        [
+          23750,
+          42667
+        ],
+        [
+          21166,
+          46667
+        ],
+        [
+          30042,
+          34125
+        ],
+        [
+          22333,
+          44625
+        ],
+        [
+          27417,
+          52375
+        ],
+        [
+          24083,
+          38333
+        ],
+        [
+          21334,
+          32875
+        ],
+        [
+          22333,
+          59583
+        ],
+        [
+          22042,
+          56208
+        ],
+        [
+          24708,
+          53958
+        ],
+        [
+          24375,
+          30458
+        ],
+        [
+          25541,
+          41542
+        ],
+        [
+          25000,
+          51583
+        ],
+        [
+          25416,
+          37458
+        ],
+        [
+          23166,
+          46458
+        ],
+        [
+          23041,
+          34166
+        ],
+        [
+          22458,
+          48750
+        ],
+        [
+          23083,
+          43542
+        ],
+        [
+          22959,
+          37375
+        ],
+        [
+          29583,
+          58333
+        ],
+        [
+          22125,
+          44584
+        ],
+        [
+          22000,
+          33500
+        ],
+        [
+          22458,
+          36875
+        ],
+        [
+          22208,
+          45916
+        ],
+        [
+          22333,
+          41333
+        ],
+        [
+          24416,
+          35958
+        ],
+        [
+          22333,
+          31625
+        ],
+        [
+          22417,
+          47625
+        ],
+        [
+          22125,
+          39208
+        ],
+        [
+          28750,
+          42542
+        ],
+        [
+          22792,
+          57042
+        ],
+        [
+          22792,
+          34709
+        ],
+        [
+          23500,
+          34667
+        ],
+        [
+          23792,
+          41500
+        ],
+        [
+          24375,
+          39583
+        ],
+        [
+          24250,
+          43041
+        ],
+        [
+          24291,
+          37125
+        ],
+        [
+          23792,
+          37042
+        ],
+        [
+          23917,
+          37583
+        ],
+        [
+          20708,
+          40583
+        ],
+        [
+          23416,
+          43208
+        ],
+        [
+          24208,
+          48042
+        ],
+        [
+          24125,
+          48583
+        ],
+        [
+          24917,
+          45667
+        ],
+        [
+          26000,
+          37916
+        ],
+        [
+          26375,
+          34792
+        ],
+        [
+          24917,
+          39125
+        ],
+        [
+          24709,
+          37542
+        ],
+        [
+          25042,
+          41166
+        ],
+        [
+          22042,
+          37167
+        ],
+        [
+          29084,
+          31750
+        ],
+        [
+          26250,
+          36875
+        ],
+        [
+          25792,
+          54959
+        ],
+        [
+          25875,
+          45459
+        ],
+        [
+          26875,
+          32958
+        ],
+        [
+          17666,
+          38292
+        ],
+        [
+          30333,
+          37708
+        ],
+        [
+          28041,
+          37792
+        ],
+        [
+          25083,
+          37041
+        ]
+      ],
+      "test": "relay"
+    }
+  ],
+  "package": "ukai-0.2.0-native.2-macos-arm64.zip",
+  "published": false,
+  "qualified": false,
+  "shell": [
+    {
+      "case": "preflight",
+      "codex_refusals": 4,
+      "retired_flags_refused": 2
+    },
+    {
+      "case": "shell requirements",
+      "missing_flags_refused": 2
+    },
+    {
+      "case": "MCP broker killed",
+      "drained_ms": 273,
+      "processes": 3,
+      "recovered": true,
+      "wrong_peers_denied": 1
+    }
+  ],
+  "smoke": [
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.2,
+      "test": "filesystem"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.19,
+      "test": "hidden"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.28,
+      "test": "vault"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.23,
+      "test": "vault-edit"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.2,
+      "test": "credential-free-replay"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.26,
+      "test": "vault-budget"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 1.46,
+      "test": "vault-expiry"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.26,
+      "test": "vault-scope"
+    },
+    {
+      "phase": "refused",
+      "returncode": 125,
+      "seconds": 0.06,
+      "test": "executable-binding"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.18,
+      "test": "build"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.37,
+      "test": "agent"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.2,
+      "test": "interactive"
+    },
+    {
+      "phase": "settled",
+      "returncode": 56,
+      "seconds": 0.22,
+      "test": "proxy"
+    },
+    {
+      "phase": "settled",
+      "returncode": 143,
+      "seconds": 1.42,
+      "test": "deadline"
+    },
+    {
+      "phase": "refused",
+      "returncode": 125,
+      "seconds": 0.06,
+      "test": "lifetime"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.2,
+      "test": "isolation"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.19,
+      "test": "replay"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 5.28,
+      "test": "xcode"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 1.62,
+      "test": "build-exec"
+    },
+    {
+      "phase": "refused",
+      "returncode": 125,
+      "seconds": 0.37,
+      "test": "writable-exec"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 0.31,
+      "test": "read-only-exec"
+    },
+    {
+      "phase": "settled",
+      "returncode": 0,
+      "seconds": 16.15,
+      "test": "swiftpm"
+    }
+  ],
+  "workflow_runs": [
+    {
+      "live": 0,
+      "verified_attempts": 8
+    },
+    {
+      "live": 0,
+      "verified_attempts": 8
+    },
+    {
+      "live": 0,
+      "verified_attempts": 8
+    },
+    {
+      "live": 0,
+      "verified_attempts": 8
+    },
+    {
+      "live": 0,
+      "verified_attempts": 8
+    },
+    {
+      "live": 0,
+      "verified_attempts": 8
+    },
+    {
+      "live": 0,
+      "verified_attempts": 8
+    },
+    {
+      "live": 0,
+      "verified_attempts": 8
+    },
+    {
+      "live": 0,
+      "verified_attempts": 8
+    },
+    {
+      "live": 0,
+      "verified_attempts": 8
+    }
+  ],
+  "zip_sha256": "364037d3a7bfa77fa7c7f23b13da522cc352a4dd5653e3afee9dbe6e0281e1c2"
+}

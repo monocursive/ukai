@@ -1,6 +1,10 @@
 # Ukai Architecture (End-Form Plan)
 
-**Status:** Approved architectural direction (2026-12-07). Supersedes the multi-tool split in [north-star.md](../north-star.md) and retires the blocked macOS native Endpoint Security custody track (J16/J17) from [jail-macos.md](specs/jail-macos.md).
+The 2026-12-07 plan superseded the multi-tool split in [north-star.md](../north-star.md).
+The 2026-12-16 update restores [native macOS](specs/jail-macos.md) as the
+default for development builds and makes the Linux guest an explicit choice.
+The [local tests](benchmarks/jail/native-macos-2026-12-16.md) cover a subset of
+the intended behavior. Linux release guarantees do not extend to this preview.
 
 ## Core Thesis
 
@@ -26,11 +30,15 @@ Ukai is a zero-secret-exposure sandbox for coding agents—locally (`ukai claude
 4. **Four Tier-1 vault-backed agents + capability-level toolchains:**
    - Embedded profiles focus exclusively on maintained, vault-backed profiles: `claude`, `codex`, `opencode`, and `gemini` (removing the 12 stub/obsolete profile files).
    - Host toolchains (`rust`, `python`, `node`, `go`) and opt-in registry groups resolve read-only via `O_PATH` pinning.
-5. **One clean runtime per OS:**
+5. **Explicit execution boundaries**
    - **Linux:** Native bubblewrap + namespaces + seccomp + cgroups v2, with static `musl` release builds and Ubuntu 24.04 support (`doctor --fix` / `.deb` with pinned `bwrap` + narrow one-binary AppArmor profile).
-   - **macOS:** Unified warm Apple Virtualization Linux ARM64 microVM (`ukai-vm`) with PTY forwarding and host-side credential vaulting over vsock. Native ES custody (J16/J17) is retired.
+   - **macOS** defaults to a signed native preview. Seatbelt restricts the workload. Two Endpoint Security clients track descendants for cleanup, with a separate observer for evidence. A run can verify an empty tree, but losing both monitors can leave processes running. The proxy vault authenticates the whole attempt, including descendants. Managed and persistent vendor state are available with vault profiles. Native isolated copies and file credentials remain unavailable.
+   - **macOS with `--vm`** selects the warm Apple Virtualization Linux ARM64 guest (`ukai-vm`) with PTY forwarding and host-side credential vaulting over vsock.
 
 ## Phased Delivery
+
+The entries below describe earlier commits. The native retirement in phase 1
+and automatic guest selection in phase 3 were superseded on 2026-12-16.
 
 - **Phase 1 (Committed — `feat/end-form-phase-1`):** Retired J16/J17 native macOS ES custody; fixed non-traced `exec_unconfirmed`; switched default observation to chokepoint mode with `--trace`; added O(1) `root_only` default protection; upgraded `codex`, `opencode`, and `gemini` to vault parity & removed 12 stub/obsolete profile files; added Ubuntu 24.04 `doctor --fix` guidance and static `musl` packaging support.
 - **Phase 2 (Committed — `feat/end-form-phase-2`):** `--isolate` CoW `overlayfs` workspace mode (`unprivileged_overlayfs` probe), `diff`/`apply`/`discard` with sensitive-path guard and hard `.git/**`/`.ukai/**` blocking, overlay summary & actionable hints, capability-level `--toolchain` (`rust`, `python`, `node`, `go`) & opt-in TLS-only `--registry` (`crates`, `pypi`, `npm`, `go`) presets, `init`/`allow` (`host`, `path`, `project`) with digest-pinned `[requests]` approvals, and GitHub Action `isolate`/`toolchains`/`registries` + patch artifact support.

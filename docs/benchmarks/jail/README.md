@@ -100,15 +100,22 @@ The [follow-up native investigation](macos-native-mechanisms.md) tests launchd,
 coalitions, Seatbelt syscall filtering, kqueue and audit-token signalling on
 this Mac. The [raw results](results/macos-native-mechanisms.json) include real
 detached processes, supervisor death, job removal, a Node compatibility check
-and timings. macOS 27's descendant-scoped Endpoint Security client is the next
-native candidate; its capability probe on the normally protected host returns
+and timings. At the time, the unentitled descendant-scoped Endpoint Security
+probe on the normally protected host returned
 `ERR_NOT_ENTITLED`.
 
 The [ES prototype and signing runner](macos_es.py) are prepared. Ad-hoc and
 Developer ID-signed capability/refusal runs are saved in
 [signing evidence](results/macos-es-entitlement.json). The operator submitted
 the [entitlement request](endpoint-security-request.md) on 2026-09-29; request
-ID `S9YJTLLH28` is confirmed and Apple approval is pending. The
+ID `S9YJTLLH28` was granted. See the [protected Mac development run](native-macos-2026-12-16.md),
+[crash recovery and credential tests](native-hardening-2026-12-16.md) and
+[installed native preview checks](native-preview-2026-12-16.md). The
+[notarized candidate report](native-candidate-2026-12-16.md) covers the
+subsequent Developer ID builds and remaining release checks. The preview
+runs Claude Code and OpenCode. The [three-client](native-stock-agents-2026-12-16.md),
+[offline shell](native-agent-shell-2026-12-16.md) and [hosted](native-hosted-agents-2026-12-16.md)
+reports cover earlier builds with experimental Codex support. The earlier
 [development VM experiment](macos-development.md) uses Apple's documented
 SIP-disabled development route. The real ES client succeeds with an ad-hoc
 signature, without a profile, as UID 501. In the corrected 40-case run, all
@@ -125,7 +132,7 @@ further live counterexamples. A temporary root launchd service recovers seven
 recorded processes after a crash, but cannot recover a stopped custodian;
 LaunchServices/XPC lifetime leaves the workload descendants running.
 
-Contained execution continues to refuse on macOS. The original Mac benchmark
+The original unentitled Mac benchmark
 measures refusal latency, not sandbox launch performance. The new launchd
 timings also cannot be presented as successful tree teardown. The lifecycle
 contract remains unchanged while stronger native mechanisms are investigated.
@@ -149,8 +156,8 @@ closed that route on the exact shipped template, and the same day's
 protocol from the inherited bootstrap port — removed that port in the
 launcher, so the class no longer rests on a command name. Kickstart, load
 and the direct client were all denied against both custodians with working
-outside controls. J16 now has unsigned candidate packaging tooling, while
-approved ES signing, protected-host acceptance and the spike's remaining
+outside controls. J16 now has local development signing. Distribution
+signing, protected-host acceptance and the spike's remaining
 blockers (process headroom, the full SQLite build, stop-path timing instrumentation) remain outstanding. J18's K108–K113 are
 `untested`: the 2026-11-02/03 development measurements on the dev Mac
 (vacuous network probes, half the K110 matrix, a stored receipt that
@@ -159,19 +166,19 @@ repository) do not meet their clauses; a policy element the guest jail does
 not carry refuses with `vm:not-carried:<field>`. No macOS `ukai-jail` client
 ships in the public cold-boot preview; its warm-client experiments used a
 client built from source. The local signed `53e5605fd` warm package includes
-both commands but is neither notarized nor published. Apple's
-entitlement and K104 (every J16 row on a protected Mac) are still required.
-The table describes assertions in the current test sources, not a passing
-live acceptance record; every mapped native test was rechecked after integration.
+both commands but is neither notarized nor published. K104 requires every J16
+row on a protected Mac. The table describes test scope only.
 
-Current implementation: native execution is **off by default**. Setting
-`UKAI_JAIL_MACOS_NATIVE=dev` enables development only; a native receipt records
-`native_execution=dev`. Native credential, vault and vendor staging answer
-`unsupported` and refuse. J17 is wired before release (`J17_OBSERVE=true`):
-`macos-closed-v1` declares the exact ES notification set; loss-free attached
-`exec` and `fs.write` coverage is active only over that set. Synthetic producer
-receipts and development-VM observation smoke runs are tested; full live
-release acceptance remains pending.
+Source builds on macOS default to native execution. A signed development
+build records `native_execution=preview` and `owner_loss_termination=false`.
+The supervisor and guardian clean up descendants. If both monitors disappear,
+the tree may survive. The Linux guest requires an explicit `--vm`.
+Native credential handling supports an attempt-bound vault with private or
+persistent vendor state. File modes `copy_rw` and `bind_ro`, state-only launches
+and operator per-executable credential restrictions remain unsupported. Native
+observation defaults on. The `macos-closed-v1` notification set defines where
+`exec` and `fs.write` coverage is active when attached without gaps. A local
+smoke test does not qualify K104–K107.
 
 The current VM probe admits twelve requirements only for the exact disk and
 seed in the [15 November signed-image record](results/macos-vm-admission-2026-11-15/README.md):
@@ -200,7 +207,7 @@ those results do not establish vendor compatibility or full release acceptance.
 | `macos_bridge` | Two loopback ports, secret-bearing URLs/environment, HTTP CONNECT and SOCKS5 authentication over real loopback sockets. No vendor-agent run or credential-binding receipt assertion (K99). |
 | `macos_terminal_relay` | Real ptys and shell fixtures: byte/interrupt relay, window size, raw-mode restore, stop polling, killed-agent handling and relay receipt facts. No complete jailed descriptor-isolation or detached `/dev/tty` acceptance run (K101). |
 | `macos_gc` | Host boot/session and custodian-liveness probes; fabricated attempt roots for abandon, orphan listing and drained-record scanning; a gone-target kill errno path. No live both-custodian-loss recovery proof (K95). |
-| `macos_boundary` | Default refusal without the native development opt-in (including a `none` marker test), requirements refusal, launcher/guardian grammar, blocked report, B-frame codec and synthetic RunEvent mapping. No live entitled execution or per-ceiling/observation acceptance proof. |
+| `macos_boundary` | Refusal without the entitlement, requirements refusal, launcher/guardian grammar, blocked report, B-frame codec and synthetic RunEvent mapping. No live entitled execution or per-ceiling/observation acceptance proof. |
 | `macos_observe` | Synthetic events cover the published 18-notification `macos-closed-v1` table; loss-free exec/fs.write counts, gaps and summary recomputation are checked. The native boundary producer fixture also checks shared handshake token selection and attachment, startup refusal in both modes, strict runtime stop and best-effort runtime degradation. J17 is wired; no observed live attempt (K105–K107), and no live performance result. |
 | `vm_tier` | Policy key/digest/narrowing, CLI grammar and refusals, transport facts, and attempt/control protocols against a scripted stand-in. No VM boots; K108–K113 remain untested, and the development records under `results/macos-vm-*` do not meet their clauses. |
 | Portable extensions | Shared resolution, policy and record assertions where the named suite actually runs on macOS; these do not prove live native custody. Group- and other-writable install roots refuse; no group-membership exception remains. |
@@ -263,7 +270,7 @@ summarizes.
 | K23–K26 | Blocked by the native macOS lifetime design. Development ES trials work while the custodian survives, but custodian death leaves the workload alive. |
 | K27 | Local signed install/upgrade/corruption checks; clean-VM onboarding and publication deferred. |
 | K28 | All 14 embedded profiles ready under Linux doctor, override/fragment validation tests, explicit experimental statuses. |
-| K29 | Protected-host ES probe refuses before release without the entitlement. SIP-disabled VM event/lifecycle trials are recorded; approval and validation under normal security settings remain pending. |
+| K29 | Protected-host ES probe refuses before release without the entitlement. SIP-disabled VM event/lifecycle trials are recorded; the signed development run on a protected host is separate from release qualification. |
 | K30 | Sixth audit F4: descriptor-corroborated open claims — every component (absolute), the tail (relative, bare names included), the directory (`O_TMPFILE`) — unit-proven in the tracer and the observer; the mismatch is manufactured, not produced live, and no strict-run integration test exists. |
 | K31 | Sixth audit F5: entry-time `deny` injects `EPERM` with a `command_denied` note, and an exec the entry passed whose kernel-installed image hits a rule is killed at the exec — `killed_at_exec`/`SIGKILL`, no output from the image, no `entry_abandoned` gap — live for both `forbid` (run stops) and `deny` (run settles). |
 | K32 | Sixth audit F6: bytes pipelined after a vault connection's one request are counted in `discarded_bytes` and never forwarded; the one-second drain bound itself is not asserted. |

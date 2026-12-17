@@ -7,8 +7,10 @@ in the jail's vault and the agent gets a placeholder. When the run ends, the
 jail's end-of-run summary goes to the job page and its receipt, policy and
 event journal become an artifact.
 
-Specification: [jail-ci-action.md](https://github.com/monocursive/ukai/blob/dev/docs/specs/jail-ci-action.md).
-Version 1 is a developer preview, like the jail it installs.
+The current release is `ukai-jail-action-v0.2.0`, which installs stable Ukai
+0.2.0. The action's self-test runs on every push. No agent has a compatibility
+record on hosted runners yet. Specification:
+[jail-ci-action.md](https://github.com/monocursive/ukai/blob/dev/docs/specs/jail-ci-action.md).
 
 ## Launch mode: an agent with its launch profile
 
@@ -24,7 +26,7 @@ jobs:
           persist-credentials: false   # required, see below
       - name: Install Claude Code
         run: curl -fsSL https://claude.ai/install.sh | bash
-      - uses: monocursive/ukai/action@<commit SHA>   # ukai-jail-action-vX; see "Pin it" below
+      - uses: monocursive/ukai/action@a1089a07d5f80a67c6708dad46de4aeec5105a9d  # ukai-jail-action-v0.2.0
         with:
           launch: claude
           args: |
@@ -48,7 +50,7 @@ Console API key as `anthropic` or a `claude setup-token` value as
 ## Profile mode: a script under an execution profile
 
 ```yaml
-      - uses: monocursive/ukai/action@<sha>   # ukai-jail-action-vX
+      - uses: monocursive/ukai/action@a1089a07d5f80a67c6708dad46de4aeec5105a9d  # ukai-jail-action-v0.2.0
         with:
           profile: agent             # tool, build or agent; none is refused
           allow-hosts: |
@@ -80,10 +82,15 @@ through the jail's proxy.
 | `pr-comment` | Post or update one comment on a same-repository pull request. | `false` |
 | `artifact-name` | The artifact's name. Unique per workflow run: set it per job in a matrix. | `ukai-jail-receipt` |
 | `allow-checkout-token` | Run although the workspace holds the checkout's token. | `false` |
+| `isolate` | Run under a copy-on-write overlay (`--isolate`). The checkout stays untouched and the changes are exported as `overlay.patch`. The self-test doesn't cover this input yet. | `false` |
+| `toolchains` | Host toolchain presets (`--toolchain`): `rust`, `python`, `node`, `go`. | none |
+| `registries` | TLS-only package registries (`--registry`, `agent` profile and launch mode): `crates`, `pypi`, `npm`, `go`. | none |
 
 Outputs: `exit-code`, `attempt-id`, `settled` (`true`/`false`),
-`summary-json` (the path of `tail --summary --json`'s output) and `receipt`
-(the path of the copied `jail.json`).
+`summary-json` (the path of `tail --summary --json`'s output), `receipt`
+(the path of the copied `jail.json`) and, with `isolate: true`, `patch-path`
+(the copied `overlay.patch`) and `patch-sha256`. The patch is scanned for
+stored secrets like every other artifact file.
 
 The step fails with ukai-jail's exit status: the command's own, or 125 when
 the jail refused before running it. `fail-on` adds conditions: `unsettled`
@@ -169,7 +176,7 @@ A tag can be moved; a commit cannot. Reference the action by the commit the
 release tag names, and keep the tag in a comment:
 
 ```yaml
-      - uses: monocursive/ukai/action@<40-character commit SHA>  # ukai-jail-action-vX
+      - uses: monocursive/ukai/action@a1089a07d5f80a67c6708dad46de4aeec5105a9d  # ukai-jail-action-v0.2.0
 ```
 
 Each release `ukai-jail-vX` gets one commit on this repository's `action`

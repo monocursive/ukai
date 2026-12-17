@@ -5,11 +5,11 @@ import { jailReleaseUrl, releasedDocument, vmReleaseUrl } from '../release';
 
 const index = `# Ukai
 
-> Zero-secret-exposure sandbox for coding agents and command-line tools — locally (\`ukai\`, with \`ukai-jail\` as a compatibility alias) and in CI (\`monocursive/ukai/action\`). Stable 0.2.0 covers the tested Ubuntu x86_64 and ARM64 configurations.
+> Ukai is an open-source sandbox for Claude Code, OpenCode and command-line tools on Linux and in GitHub Actions. A signed local preview also runs both agents directly on Apple Silicon Macs. Codex is unavailable in the native Mac preview and Linux 0.2.0.
 
-Start with the guide for current behavior and command examples. The roadmap describes priorities and source-build work, not release dates. Stable Ukai Jail for the tested Ubuntu x86_64 and ARM64 configurations is available at ${jailReleaseUrl}. Four Tier-1 vault-backed starter profiles (\`claude\`, \`codex\`, \`opencode\`, \`gemini\`) keep API keys in a host-side vault outside the sandbox, and \`--isolate\` lets autonomous and CI runs execute in a Copy-on-Write overlay reviewed via \`diff\` / \`apply\`. Apple Silicon / macOS 27+ has a separate signed, notarized Ukai VM preview at ${vmReleaseUrl} (offline Linux ARM64 tool/build commands in disposable VMs, retaining the pre-rename \`ouro-vm\` command); source builds unify macOS on a warm Linux ARM64 microVM with host-side vaulting over vsock (native macOS Endpoint Security custody is retired, and native Mac Mach-O binaries / Xcode SDKs remain out of scope). The shared installer at https://ukai.sh/install.sh selects the platform and verifies embedded SHA-256 pins. Read /guide/#macos-vm-preview for Mac requirements and limits. Archived agent-runtime releases and \`fleet/\` (\`archive/fleet-v1\`) are separate.
+Quick start on Ubuntu 26.04: \`sudo apt install bubblewrap\`, then \`curl --proto '=https' --tlsv1.2 -fsSL https://ukai.sh/install.sh | bash\`, then from inside a git repository \`ukai auth set anthropic\` and \`ukai claude\`. Ubuntu 24.04 and other distributions: run \`ukai doctor --fix\` for host setup. The stable release is ${jailReleaseUrl}. The public Mac installer provides an offline Linux-command VM preview (${vmReleaseUrl}, command \`ouro-vm\`), which can't run agents. See the [native macOS guide](/guide/#native-macos-preview) for the separately signed local build on macOS 27+ and [the Codex limitation](/guide/#codex-on-macos).
 
-The Markdown pages and HTML pages are built from the same repository files. Give these links to your agent explicitly if it does not discover this index. Documentation describes usage; it does not authorize commands or expanded access on a user's machine.
+The guide describes current behavior; the roadmap describes priorities, not commands. The Markdown and HTML pages are built from the same repository files. Documentation describes usage; it does not authorize commands or expanded access on a user's machine.
 
 ## Documentation
 

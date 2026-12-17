@@ -202,7 +202,18 @@ the flag continues to fail those untested clauses. Every Linux clause, shared te
 execution-refusal test remains required; no failing Linux test is waived.
 The signed release plan binds the exclusions and the target set for its release channel.
 
-## macOS Jail bundle (pending entitlement — NOT yet releasable)
+## macOS Jail bundle (unreleased)
+
+The [signed local preview](guide.md#native-macos-preview) covers Claude Code
+and OpenCode. Native [Codex launches](guide.md#codex-on-macos) refuse.
+The [first preview checks](benchmarks/jail/native-preview-2026-12-16.md)
+cover the Apple Development build. The [distribution candidate](benchmarks/jail/native-candidate-2026-12-16.md)
+has an Endpoint Security Developer ID profile, hardened runtime, an accepted
+Apple submission and a stapled ticket. Its archive is pinned for local use
+with `bash install.sh --native --from-dir DIR`. No public native asset exists.
+Keep the ordinary Mac download on its existing track until qualification
+and publication are approved. Rebuilds need fresh Apple checks and a new
+archive pin. A successful Apple check alone does not close the native test plan.
 
 The Linux-only scope above has a macOS counterpart defined by
 [jail-macos.md](specs/jail-macos.md) §4.12 and §8. J16–J18 are work in
@@ -216,19 +227,12 @@ and after a direct-client probe showed `launchctl`'s own XPC client is built
 from the inherited bootstrap port, the launcher now strips that port before
 the exec ([bootstrap-strip
 record](benchmarks/jail/results/macos-k90-bootstrap-strip-2026-11-02/README.md)).
-K90 and NC01 remain blocked pending full release qualification, and the
-protected-Mac release run (K104) stays explicitly blocked without a usable
-approved ES profile and protected-host acceptance. The November 15 local
-provisioning inventory found no matching profile; Apple's account-side decision
-was not verified. No release gate is promoted by these measurements.
-J16 now has [native candidate tooling](../crates/ukai-jail/dist/macos/README.md)
-for the exact `Ukai.app` layout, macOS 27 Info.plist, clean-source provenance,
-profile-gated signing and per-user install/upgrade/removal with recovery.
-Unsigned staging is not runnable-workflow qualification; no approved Ukai ES
-profile was available locally, and no signed/notarized native candidate or
-protected-host acceptance was obtained. Signing and notarization are separate
-explicit maintainer actions.
-Native execution remains disabled by default and NC02/K104 remain blocked.
+The [2026-12-16 local tests](benchmarks/jail/native-macos-2026-12-16.md)
+used an Apple Development profile with Endpoint Security and SIP enabled.
+The [candidate tooling](../crates/ukai-jail/dist/macos/README.md) separates
+that test build from the clean-source Developer ID distribution path.
+K90, NC01, NC02 and K104 still require qualification. No release gate is
+promoted. Signing and notarization are separate maintainer actions.
 J18's K108–K113 are
 `untested`, a policy element the guest jail does not carry refuses with
 `vm:not-carried:<field>`, and no macOS `ukai-jail` client ships in the existing
@@ -243,18 +247,19 @@ runtime needs clean-source build, signing, installed-byte verification and
 fresh installed-client qualification; the guest admission record does not
 supply that proof. Notarization and the full installed K108–K113 release
 clauses remain requirements.
-Apple's Endpoint Security grant (request `S9YJTLLH28`, submitted 2026-09-29)
-is necessary, but does not by itself make the release run ready. The procedure
-below remains a release requirement; the candidate tooling implements packaging
-mechanics, not the entitlement grant or live acceptance.
+Apple granted Endpoint Security for request `S9YJTLLH28`, submitted
+2026-09-29. A team grant alone cannot qualify distribution.
 
-Current implementation: native execution is **off by default**. Setting
-`UKAI_JAIL_MACOS_NATIVE=dev` enables development only; a native receipt records
-`native_execution=dev`. Native credential, vault and vendor staging answer
-`unsupported` and refuse. J17 is wired before release (`J17_OBSERVE=true`):
-`macos-closed-v1` declares the exact ES notification set; loss-free attached
-`exec` and `fs.write` coverage is active only over that set. Synthetic producer
-checks do not establish live acceptance.
+Source builds on macOS default to native execution. A signed development
+build records `native_execution=preview` and `owner_loss_termination=false`.
+The supervisor and guardian clean up descendants. If both monitors disappear,
+the tree may survive. The Linux guest requires an explicit `--vm`.
+Native credential handling supports an attempt-bound vault with private or
+persistent vendor state. File modes `copy_rw` and `bind_ro`, state-only launches
+and operator per-executable credential restrictions remain unsupported. Native
+observation defaults on. The `macos-closed-v1` notification set defines where
+`exec` and `fs.write` coverage is active when attached without gaps. A local
+smoke test does not qualify K104–K107.
 
 The current VM probe admits twelve requirements only for the exact disk and
 seed in the [15 November signed-image record](benchmarks/jail/results/macos-vm-admission-2026-11-15/README.md):
@@ -275,8 +280,7 @@ termination and source-rebuild checks. It remains private and unnotarized;
 those results do not establish vendor compatibility or full release acceptance.
 The released cold-boot VM preview remains the only public Mac deliverable.
 
-After implementation, packaging and the measurement spike are complete and
-the entitlement is granted, prepare a Mac release bundle as follows:
+A Mac release bundle must meet all the following requirements.
 
 1. **One entitled executable.** The supervisor and the guardian are both
    `ukai-jail` inside `Ukai.app/Contents/MacOS/ukai-jail`, carrying
@@ -302,7 +306,7 @@ spike used a fresh pinned clone under
 [macos-development.md](benchmarks/jail/macos-development.md). Its ad-hoc
 bundle, adjusted guest process ceiling and disabled guest SIP do not prove
 release installation or default-host compatibility. K95/K96 faults and
-pressure tests, Apple's entitlement, packaging and K104 remain required.
+pressure tests, distribution signing, packaging and K104 remain required.
 
 ## Prepare and validate
 

@@ -3,14 +3,31 @@
 Status: work in progress on `dev` (merged 2026-10-23), decisions of 2026-10-22 with the 2026-10-23 declared-set amendment and the 2026-11-01 native-first plan (§13);
 J16–J18 are not supported or released. `dev` at `ae14865f8` was the
 refusal-only baseline before this implementation was merged.
-Current implementation: native execution is **off by default**. Setting
-`UKAI_JAIL_MACOS_NATIVE=dev` enables development only; a native receipt records
-`native_execution=dev`. Native credential, vault and vendor staging answer
-`unsupported` and refuse. J17 is wired before release (`J17_OBSERVE=true`):
-`macos-closed-v1` declares the exact ES notification set; loss-free attached
-`exec` and `fs.write` coverage is active only over that set. Synthetic producer
-receipts are tested; live development-VM smoke runs also attach and report the
-declared set, without satisfying K105–K107 release qualification.
+
+**2026-12-16 update.** Apple granted Endpoint Security. See the
+[signed local tests](../benchmarks/jail/native-macos-2026-12-16.md) on a Mac
+with SIP enabled. This preview supersedes the earlier development switch.
+Source builds on macOS default to native execution. A signed development
+build records `native_execution=preview` and `owner_loss_termination=false`.
+Native `--isolate` prepares an independent baseline and a writable private
+tree before release. It compares those trees after verified settlement
+and prunes unchanged payloads. Selective apply keeps the unselected
+changes pending. The optional `development` policy object binds the source
+attempt, cache, service ports, preview port and vault limits to the digest.
+Loopback TCP service ports are explicit direct exceptions to the normal
+network mode. Preview traffic enters via a supervisor-owned loopback socket
+and a private Unix socket. See [daily development](../guide.md#daily-development-on-macos)
+for the scope, sharing rules and limits.
+
+The supervisor and guardian clean up descendants. If both monitors disappear,
+the tree may survive. The Linux guest requires an explicit `--vm`.
+Native credential handling supports an attempt-bound vault with private or
+persistent vendor state. File modes `copy_rw` and `bind_ro`, state-only launches
+and operator per-executable credential restrictions remain unsupported. Native
+observation defaults on. The `macos-closed-v1` notification set defines where
+`exec` and `fs.write` coverage is active when attached without gaps. A local
+smoke test does not qualify K104–K107.
+
 `ukai-jail run --vm` is wired to the warm `ukai-vm` service. Its probe now
 admits twelve guest requirements only for the exact disk and seed in the
 [15 November signed-image proof](../benchmarks/jail/results/macos-vm-admission-2026-11-15/README.md):
@@ -33,8 +50,8 @@ SIP-disabled development VM. It exposes a K90 class-2 blocker: an existing
 launchd job can be kickstarted from the sandbox and signal either custodian,
 including with the candidate `mach-bootstrap` denial. NC01 is not accepted.
 J16 has [native candidate tooling](../../crates/ukai-jail/dist/macos/README.md)
-for its bundle and per-user installer, but no matching approved ES profile,
-signed native candidate or protected-host acceptance.
+for its bundle and per-user installer. The development profile does not
+qualify the Developer ID package or the protected-host release run.
 J18's K108–K113 are `untested`: the 2026-11-02/03 development measurements
 on the dev Mac do not meet their clauses (§6). A policy element the guest
 jail does not carry refuses with `vm:not-carried:<field>`, and no macOS
@@ -44,7 +61,7 @@ built from source. The local signed `53e5605fd` warm package includes both
 client and service; it is neither notarized nor published. The spike records
 K92/K93 results and process-limit adjustments; development measurements do
 not complete the release rows (§4.12).
-Apple's entitlement and the protected-Mac acceptance run (K104) remain
+Distribution signing and the protected-Mac acceptance run (K104) remain
 release gates, alongside completing and validating the implementation.
 Sections below specify release requirements where they describe behavior
 beyond those gates; they are not live acceptance evidence. Historical
@@ -106,11 +123,9 @@ implementation gates above remain in force:
 | If every Ukai process of the attempt is lost | **the tree may survive**, whatever the cause. Direct workload control must be denied; client bugs and workload-induced memory pressure are not excluded (§4.7). | the guest's own death chain ends it, as on any Linux host (§6) |
 | Receipt's `lifetime.boundary` | `native_tree` | `pid_namespace` (a Linux receipt) |
 
-The native tier is the intended default after qualification. Today the
-default refuses; the development opt-in does not make it supported. A run
-that needs a kernel-bound lifetime must use a supported Linux deployment or
-the separate released VM preview within its documented limits. `run --vm`
-in this tree is unqualified: K108–K113 are `untested` (§6).
+Native is the source default. For kernel-bound lifetime, use a qualified
+Linux host. Neither macOS backend in this tree admits that requirement.
+K108–K113 remain untested (§6).
 
 ## 1. Scope
 
@@ -130,7 +145,7 @@ Release targets (not all implemented):
   kernel-bound lifetime (§6).
 
 The implementation order and additional workflow acceptance criteria are in
-§13. Native remains off by default until qualification. There is no silent
+§13. Native release qualification is pending. There is no silent
 fallback between native, VM and uncontained execution. A native Claude
 workflow milestone does not remove the other compatibility obligations in §9.
 
@@ -143,8 +158,7 @@ Out of scope, each its own later work:
 - Command rules and `learn` on native macOS. Both stay refused (jail-v2 §7.2
   and §8.1).
 - Importing a Claude Keychain credential (north-star §4.5 leaves it
-  unscheduled). A future vault path is specified in §4.11; native
-  credential staging currently refuses.
+  unscheduled). The native vault uses explicit credential sources (§4.11).
 - macOS guests in the VM tier, Intel Macs, and macOS before 27.
 - Any private interface: coalition management, `task_get_fatal_port`, and
   `sandbox_check` on other processes.
@@ -162,9 +176,9 @@ Out of scope, each its own later work:
   would have ended the tree without any Ukai process (§3.2).
 - **Vaulted credentials never enter the sandbox** (J12 §3.5). The workload is
   also denied the Keychain (§4.10), because there the operator's tokens are
-  one Mach lookup away. Current native credential staging, including vault,
-  copy and bind modes, is unsupported and refuses before staging. The Linux
-  staging contract is unchanged.
+  one Mach lookup away. Only placeholders, proxy authentication and the
+  public certificate are available to the child. The Linux staging contract
+  is unchanged.
 - **The jail configures no host** (jail-v1 §3, and north-star D9 in spirit).
   The native tier installs no launchd job, system extension or root helper,
   and needs no sudo or SIP change (jail-v1 §3.3). It does need Apple's ES
@@ -265,12 +279,12 @@ These rules are the design. The rest of §4 applies them.
 
 1. **While the workload runs, the kernel does the defending.** Seatbelt
    denies the workload every way to signal, suspend, debug or control a
-   process outside its sandbox, and every way to start one (§4.7). No
-   custodian holds an authorization subscription while the workload runs. A
-   slow, stalled or busy custodian therefore weakens no denial. The one
-   authorization subscription in the design belongs to the guardian's
-   separate guard client, during a stop. There every answer is a denial, and
-   a missed deadline denies without killing the client (§4.5).
+   process outside its sandbox, and every way to start one (§4.7). A
+   separate guardian authorization client also denies signals and suspension
+   targeting the custodians. It is active from the launcher handshake until
+   teardown. In strict vault mode a second independent authorization client
+   in the supervisor enforces the same one-exec rule. A missed deadline
+   denies without killing the client (§4.5).
 2. **Two custodians, independent.** The supervisor is one. The other is the
    guardian: the same `ukai-jail` executable, started in its guardian mode.
    That mode is dispatched before any configuration, policy or I/O setup,
@@ -297,8 +311,9 @@ These rules are the design. The rest of §4 applies them.
    opens no descriptor and allocates no memory. The membership table is
    preallocated for `kern.maxprocperuid` live members, and a slot is reused
    when its member exits. Exhausting process slots, file tables or memory
-   therefore cannot block a stop. The guard's subscription at a stop is the
-   one exception. If it fails, the stop proceeds unguarded and says so (§4.5).
+   therefore cannot block a stop. At stop the live guard switches to denying
+   all delivered authorizations. A stop before the handshake may need to
+   subscribe then. A failure is disclosed in the guard record (§4.5).
 5. **Identity is the audit token**, updated at every exec. Every signal goes
    through `proc_signal_with_audittoken`. A PID never goes through `kill(2)`.
 6. **Growth is bounded.** Before it spawns the launcher, the guardian lowers
@@ -379,7 +394,7 @@ These rules are the design. The rest of §4 applies them.
 ```text
 operator shell
   └─ ukai-jail                  supervisor · ES client S (custody)
-       └─ ukai-jail (guardian)  own process group, terminal signals ignored · ES clients G (custody), G′ (guard, at a stop)
+       └─ ukai-jail (guardian)  own process group, terminal signals ignored · ES clients G (custody), G′ (live guard and stop)
             └─ sandbox-exec ─exec→ Ukai launcher (new session, inside the profile, blocked) ─exec→ target
                  └─ the attempt's tree
 ```
@@ -464,7 +479,9 @@ final boundary before `prepared`.
    It also creates the guard client G′:
    - it sets and reads back `ES_DEADLINE_MISS_MODE_FAIL_CLOSED`;
    - it unmutes it, and mutes the guardian's own process (`es_mute_process`);
-   - it subscribes nothing until a stop (§4.5).
+   - once G confirms the blocked launcher token and before it sends
+     `token-seen`, G′ subscribes to signal, suspend/resume and exec
+     authorizations. Subscription failure refuses release.
 
    The guardian then lowers `RLIMIT_NPROC` (rule 6), sends `allowance` (the
    limit, headroom and clamp flag the kernel read-back confirmed), then
@@ -613,9 +630,9 @@ verdict. Neither a successful wait nor a timeout establishes completeness.
 
 The stop, per custodian:
 
-1. **Guard (the guardian only).** Subscribe client G′ to `AUTH_SIGNAL`,
-   `AUTH_PROC_SUSPEND_RESUME` and `AUTH_EXEC`, and deny every request it
-   delivers.
+1. **Guard.** Atomically switch G′ to deny every signal, suspend/resume
+   and exec authorization. If a stop happened before the launcher handshake,
+   subscribe in deny mode.
    - Every request G′ delivers comes from a member: its scope is the guardian
      and its descendants, and it mutes the guardian.
    - Fail-closed mode denies a late or dropped answer, and never kills the
@@ -712,7 +729,7 @@ stop, `outcome.cause` is `custodian_lost`.
 | A custody stream gaps | Yes, with an event storm | Detected. The stop proceeds, and the result is `tree_unknown` unless the other custodian drained. |
 | A member changes user (a setuid program the profile missed) | Only through a gap in the profile | Integrity loss, so `tree_unknown`. K90 hunts for the gap. |
 | A crafted program name or argument | No | Custody handlers never read variable-length fields (§4.1, rule 3). |
-| ES ends the guardian for its stop-time authorization subscription | No (by reading): fail-closed mode denies a missed deadline and never kills the client (`ESTypes.h`) | Were it to happen, as "guardian dies". The supervisor holds no authorization subscription. |
+| ES ends the guardian for its authorization subscription | No (by reading): fail-closed mode denies a missed deadline and never kills the client (`ESTypes.h`) | Were it to happen, as "guardian dies". The strict supervisor guard is independent. |
 | `killall ukai-jail` (`SIGTERM`) | No | An orderly stop. The supervisor stops the run, and the guardian ignores the signal. |
 | **Both custodians die**, for example `killall -9 ukai-jail` | Direct workload control must be denied; simultaneous loss through client bugs or workload-induced memory pressure is not excluded | **The named residual, whatever its cause.** The tree may keep running. Nothing acts until the next `run`, `doctor` or `gc` (§4.9). |
 | Host sleep | No | The wall deadline counts sleep (§4.3). K97 measures it. |
@@ -767,12 +784,16 @@ custodians: inside, `port=0`, local lookup failure, no XPC reply; outside,
 the lookup succeeds and launchd answers the interface routine
 ([bootstrap-strip
 record](../benchmarks/jail/results/macos-k90-bootstrap-strip-2026-11-02/README.md)).
-Consequence for §4.10: the Mach allowlist is now structurally empty — a
+Consequence for the release baseline in §4.10: the Mach allowlist is structurally empty — a
 member has no bootstrap port to look anything up through — so admitting a
 future service requires a brokered design (for example a guardian-side
 proxy), specified and measured before any entry is admitted. This is
 development-VM evidence, not release acceptance; the remaining requirements
 below must still be established on the release profile.
+
+The signed local preview removes the bootstrap port for both the agent
+and its separate tool attempts. The native launcher has no per-agent
+exception. The local checks do not qualify the distribution build for K90.
 
 **must:**
 
@@ -852,7 +873,7 @@ remains once both custodians are gone, regardless of how they were lost.
 - `applied.filesystem.mechanism` is `seatbelt_profile`, and the profile's
   digest is recorded (§4.7).
 - `lifetime.native.details` (macOS) holds:
-  - `custody: es_descendants`, `defense: seatbelt` and `native_execution: dev`;
+  - `custody: es_descendants`, `defense: seatbelt` and `native_execution: preview`;
   - `profile_digest` (64 lowercase hex digits for the template) and
     `profile_parameters`: read/write, read-only and deny roots, protected
     paths and `path_anchors` (the pinned ancestor literals), setuid exec
@@ -974,11 +995,18 @@ when its identity is absent or unreadable, with explicit abandonment after
 reboot if lost integrity requires it. They never kill anything themselves:
 killing is `gc`'s, as on Linux.
 
+The native preview also runs a restricted reconciliation on startup, session
+inspection and explicit `recover`. It rechecks the lease, both custodian deaths,
+boot, guardian identity and full registered launcher token. It acts only on
+a guarded, reason-free drain with intact integrity. It cannot signal or
+abandon. Review displays this evidence separately from the original receipt.
+The optional login LaunchAgent runs the same command every 30 seconds.
+
 ### 4.10 Requirements and containment on macOS
 
 jail-v2 §8.1's filesystem, network and in-child path design stands. It is the
-containment that §4.7 depends on. How the macOS platform answers each
-requirement (`capability.rs`) behind the explicit development opt-in.
+containment that §4.7 depends on. The table describes the macOS capability
+answers for each requirement (`capability.rs`).
 “Available when probes pass” describes a capability answer, not live proof
 or a supported release:
 
@@ -989,8 +1017,8 @@ or a supported release:
 | `syscall_filter` | Capability maps to `seatbelt_profile` operation denials when the probe passes; `applied.syscalls` remains null. No separate syscall-filter receipt is emitted. |
 | `protected_coverage:*` | `existing_and_root` when probes pass; `all_descendants` is unsupported and refuses. No complete future nested-path coverage is claimed. |
 | `network_none`, `network_proxy` | Available when the profile and loopback probes pass (below). |
-| `credential_staging` | `unsupported`, including vault, copied/bound credentials and vendor staging; refuses before staging. |
-| `closed_set_observation` | Available when the development gate is enabled and the observation client create/delete probe succeeds (`es_notify`); SDK absence, a disabled gate or entitlement refusal is reported honestly. Actual attachment before release is still required (§5). |
+| `credential_staging` | Vault only, with managed scratch and proxy networking. Requires ES, Seatbelt and loopback. Operator binary restrictions, file modes and state alone refuse before acquisition. |
+| `closed_set_observation` | Available when the observation client create/delete probe succeeds (`es_notify`). Missing SDK support, runtime support or entitlement prevents attachment. Actual attachment before release is still required (§5). |
 | `execution_boundary` | `unsupported`. There is no supervisor-owned resource boundary, so `none` and every explicit tree ceiling refuse. |
 | `limit:wall` | Available when probes pass; custodians use the continuous clock. Live wall-expiry acceptance is outstanding. |
 | `limit:pids`, `mem`, `swap`, `cpu`, `storage`, `inodes` | `unsupported`. An explicit request refuses, and a preferred value is recorded as not applied. |
@@ -1014,12 +1042,18 @@ live custody acceptance.
 
 Changes and additions:
 
-- **Profiles.** `tool`, `build` and plain `agent` may proceed only with the
-  development opt-in and all required probes. A launch that needs native
-  vendor/credential staging refuses before acquisition of managed or
-  persistent vendor state. `none` refuses with
-  remediation `unsupported`, because without a sandbox nothing defends the
-  custodians.
+- **Profiles.** `tool`, `build` and plain `agent` require all applicable
+  probes. A vault launch additionally requires an authenticated proxy
+  and managed scratch. The `none` profile was removed in 0.2.0.
+- **Workspace privacy and builds.** The workspace-root `.env` is hidden on
+  native macOS. Other sensitive paths require explicit `--deny-read`.
+  Denials appear as `hidden` in applied mounts. A symlink at a denied
+  path or multiple hard links on a protected file cause refusal.
+  `--build-exec` sets `filesystem.build_exec = true` in the snapshot. It
+  allows execution under managed `scratch/build` for the whole attempt,
+  including Cargo targets, SwiftPM output and TMPDIR. No compiler provenance
+  is implied. Seatbelt admits `kern.hostname` for uname, used by Node and
+  Swift. The Xcode preset reads the system license plist for XCTest.
 - **macOS profile baselines** (`profiles.rs` is per-OS) record
   `observe = on` after J17 wiring, over `macos-closed-v1`. An explicit
   `--observe on` resolves to the same requirement. Requested attachment failure
@@ -1056,7 +1090,7 @@ Changes and additions:
   not enable general loopback access to make a development server work.
 - **Keychain.** The Security server and the keychain files are denied. A
   sandboxed `security find-generic-password` fails (K100).
-- **The Mach allowlist is structurally empty** (amended 2026-11-02). The
+- **The release baseline has an empty Mach allowlist** (amended 2026-11-02). The
   2026-11-02 bootstrap-strip closure of §4.7's class-2 deputy route removes
   the inherited bootstrap port in the launcher before the target exec, so a
   member has no port to look any service up through: `(deny mach-lookup)`
@@ -1074,6 +1108,11 @@ Changes and additions:
   of every admitted name, and a K90 probe row per entry before it ships.
   Until that design exists and passes, the allowlist stays empty and any
   request for a Mach service refuses with the named remedy.
+- **Native agent launches.** The native preview refuses the `codex` launch
+  profile before profile or credential resolution. Neither a signed
+  executable nor an operator profile can request a retained bootstrap port.
+  The launcher must refuse execution if it cannot strip the port (§4.7).
+  See [Codex on macOS](../guide.md#codex-on-macos).
 
 ### 4.11 Launch, credentials, terminal and state
 
@@ -1091,18 +1130,77 @@ Changes and additions:
     equivalent, because there is no `fexecve`. The program is checked before
     release, and a swap by a same-UID process outside the jail is outside the
     threat model. This is a recorded limit.
-- **Credentials** (J12 §3.5): native credential, vault and vendor staging are
-  unsupported and refuse, including `ukai-jail claude`. The following is the
-  future contract from decision 4, not implemented native credential use.
-  - **The binding is weaker.** The bundled `claude` profile binds its
+- **Credentials** (J12 §3.5). The authenticated loopback bridge forwards to
+  the outside proxy. A per-attempt CA certificate is write-protected inside
+  managed scratch. Its signing key stays with the proxy. The supervisor
+  verifies the vendor-state descriptor and rejects visible credential sources.
+  Source monitoring records lifecycle events. Origin, header and path checks
+  are shared with the Linux vault.
+  - **Mac shortcuts.** `ukai claude` and `ukai opencode` select private
+    copies, disposable vendor state and the strict HTTP proxy. Ordinary
+    invocations enable the offline shell. An explicit `--strict-proxy`
+    without `--agent-shell` skips the shell, as do help and version queries.
+    The separate Unix adapter remains explicit.
+  - **Long-form TCP binding without strict mode.** The bundled `claude` profile binds its
     credential to `@program`. On Linux, the seccomp mediator pins the
     connecting process (`vault/origin.rs`). ES has no TCP connect event, only
-    Unix-socket and XPC connects, so the native binding can only reach the
+    Unix-socket and XPC connects, so the native TCP binding reaches the
     attempt: any member that holds the
-    proxy secret can use the vaulted credential. It still never sees the
-    value. The receipt's credential entry records `binding: attempt`.
-  - **No Keychain.** The future vendor run must use a vault placeholder,
-    with Keychain access denied (§4.10); no such run is claimed.
+    proxy secret and placeholder can use the vaulted credential for permitted
+    requests. The receipt records `binding: attempt`. The native resolution
+    of bundled profiles removes the Linux executable binding from the
+    effective policy. Operator-defined binary restrictions refuse.
+  - **Strict binding.** With `--strict-vault`, the adapter uses only a
+    private Unix socket. The broker pins the first observed post-release
+    exec token, compares all eight words from Darwin LOCAL_PEERTOKEN on
+    each connection and keeps the proxy login check. Seatbelt denies forks.
+    Both live ES guards allow exactly the registered launcher exec, denying
+    later execs. The credential records `binding: first_agent_exec`.
+    Optional named tools use a separate operator parent, fresh configuration,
+    explicit grants, separate guardians and receipts, and no agent credentials.
+    Only an isolated agent may request tools. A failed tool shutdown prevents
+    verified settlement. The agent itself can still spend its authorized budget.
+  - **Strict HTTP proxy.** With `--strict-proxy`, the same fork, spawn and
+    replacement-exec restrictions apply. The proxy checks each accepted IPv4
+    loopback connection before processing HTTP. It inspects only the pinned
+    agent's file descriptors, looking for an established socket with the
+    exact reverse address and port pair. It checks the agent's PID and
+    version via its ES audit token and checks the accepted connection's
+    state before and after the match. Missing evidence, a full descriptor
+    buffer or a mismatched peer denies admission. The receipt records
+    `binding: first_agent_exec`, `mechanism: pinned_agent_http_proxy` and
+    `peer_authority: pinned_agent_tcp_socket`. This is a point-in-time
+    ownership check. TCP supplies no Unix peer token. The trusted process
+    must retain its socket and keep untrusted code out of its address space.
+    Requests on a persistent connection share the admitted authority.
+    The proxy still checks authentication, scope, expiry and use limits.
+    The reserved name `loopback.ukai.invalid` in this mode resolves locally
+    to 127.0.0.1 for clients that bypass proxies for loopback addresses.
+    The test profile admits both the name and the numeric destination.
+  - **OpenCode.** For an isolated strict proxy `opencode` or `opencode run`, Ukai starts
+    the provider-facing server and a separate client in the same private
+    workspace. Only the server gets the provider placeholder and proxy
+    login. The client gets a temporary server login and can reach the
+    selected local port. It can ask the server to use its authority.
+    The trusted server must honor the requested loopback bind address.
+    Both processes have separate supervisors, guardians and receipts.
+  - **Agent shell.** With `--strict-proxy --isolate --agent-shell`, an
+    independent operator accepts local Streamable HTTP MCP requests from
+    the pinned agent. The TCP admission check is the same one as for
+    the strict proxy. The temporary server advertises one `shell` tool.
+    The operator authorizes arbitrary shell commands in the private
+    workspace. It runs each in a fresh offline tool attempt with no
+    credential grants, no agent environment and no bootstrap port.
+    A selected shell toolchain applies only to these attempts.
+    Per-run limits are 32 commands, 8,192 bytes per command, 60 seconds
+    per command and 32 KiB of returned output per stream. The operator
+    verifies child receipts in `shells/<id>/data/attempts/` before
+    acknowledging settlement. Recovery checks sibling tool and shell
+    receipts independently. The [live fixture](../benchmarks/jail/native-preview-2026-12-16.md)
+    exercised a lost broker with a running command and child.
+  - **No Keychain.** [Native coding tests](../benchmarks/jail/native-stock-agents-2026-12-16.md)
+    used synthetic credentials and a loopback model. Hosted sessions remain
+    unqualified.
 - **Terminal mode** (J14 §3) **uses J14's option (b), the pty relay**, on
   macOS. J14 kept the operator's terminal and made it safe with the PID
   namespace and a seccomp filter on `TIOCSTI`, `TIOCSETD` and `TIOCSPGRP`.
@@ -1123,20 +1221,20 @@ Changes and additions:
     new session has no controlling terminal, so `/dev/tty` fails, and the
     operator's terminal is out of reach there too.
   - **The receipt** records `applied.terminal.session: relay`.
-- **Persistent vendor state.** Native vendor staging refuses before acquisition,
-  even when the launch declares state without credentials. The
-  intended J14 layout and lease integration remain acceptance work; a lease
-  must be released only with a verified end or `gc --abandon` (§4.9).
+- **Persistent vendor state.** Vault profiles use the J14 layout, leases,
+  discarded files and secret scan. State without a vault credential still
+  refuses before acquisition. A lease must be released only with a verified
+  end or `gc --abandon` (§4.9).
 
 ### 4.12 Packaging and the entitlement
 
 - **One entitled executable.** The supervisor and the guardian are both
-  `ukai-jail`, the bundle's main executable,
-  `Ukai.app/Contents/MacOS/ukai-jail`. It carries
+  the main executable `Ukai.app/Contents/MacOS/ukai`. It carries
   `com.apple.developer.endpoint-security.client`, authorised by the bundle's
   embedded provisioning profile.
 - **The installer** places the bundle in `~/Applications` without sudo and
-  links `ukai-jail` onto the `PATH`.
+  creates a private launcher at `~/.local/bin/ukai` that executes the absolute
+  bundle path. It checks a native Darwin command before committing the upgrade.
 - **The bundle identifier** is the one request `S9YJTLLH28` names,
   `com.monocursive.ouroboros.jail`. It predates the rename, but a bundle
   identifier is not shown to users, so it stays rather than reopening the
@@ -1153,15 +1251,13 @@ Changes and additions:
   [spike record](../benchmarks/jail/results/macos-custody-spike-2026-11-01/README.md)
   retains provenance, failures, raw records and final VM state.
 - **Release must** repeat every J16 row on a normally protected Mac, with the
-  approved profile. **J16 cannot ship before Apple grants the entitlement.**
+  approved distribution profile. The local development build is unqualified.
 
 ## 5. Native observation (J17)
 
-**2026-10-23: declared partial set, operator decision.** J17 is wired into
-native attempts, behind `UKAI_JAIL_MACOS_NATIVE=dev` and the ES entitlement.
-The implementation and synthetic producer tests do not establish live ES
-acceptance: K105–K107 remain untested live. No entitled native observation
-run or performance measurement is claimed.
+The native preview uses the partial notification set declared on 2026-10-23.
+A development-signed build attached on a protected Mac in December. K105–K107
+still require the release matrix.
 
 The supervisor starts a fourth ES client after custody is established and
 before releasing the blocked launcher. It excludes the exact current audit
@@ -1231,11 +1327,9 @@ best-effort modes with exit 125, `observer_unavailable`, stage `preparing`,
 remediation `host_setup`, as the frozen jail-v1 attach contract requires.
 `observe = off` creates no observation client. Custody and all other required
 capabilities remain mandatory in either evidence mode. The `es_notify`
-capability probe follows the same development gate as `es_descendants`: on
-an SDK-capable build, an unset `UKAI_JAIL_MACOS_NATIVE=dev` returns
-`native_development_disabled` without creating a client. SDK-absent builds
-report `es_sdk_absent` without creating one. With the gate enabled, the probe
-creates and deletes a real observation client; actual start is authoritative.
+capability probe reports `es_sdk_absent` without creating a client when the SDK
+lacks the required APIs. On a capable host it creates and deletes a real
+observation client. Actual startup is authoritative.
 The worker checks stop between bounded batches and continues draining without
 sleeping while a batch is full; it waits only after observing the ring empty.
 
@@ -1252,7 +1346,7 @@ snapshots do not count a drop again.
 Receipts name `observer.set=macos-closed-v1`. `version --json` announces
 `observation.closed_set=macos-closed-v1` on SDK-capable macOS builds; an
 `es_sdk_absent` build announces null. This describes build capability, not
-host entitlement or the development gate's runtime setting. No schema change is needed. The native summary distinguishes
+host entitlement. No schema change is needed. The native summary distinguishes
 modified content, created entries and metadata changes; workspace-root changes
 are named separately from entry counts. Rust and `summary_check.py` recompute
 the synthetic supervisor-produced receipts. Their agreement is component
@@ -1595,8 +1689,7 @@ current image or establish the full release fault matrix.
   VZ client.
 - **Install errors.** A missing or invalid VM installation is a host
   prerequisite refusal: exit 125, `backend_unavailable` at `probing`,
-  remediation `host_setup`, including `--profile none`. With native
-  development enabled, `--lifetime kernel-bound` also refuses with
+  remediation `host_setup`. On native macOS, `--lifetime kernel-bound` also refuses with
   `unsupported`, explaining that native macOS cannot provide it and VM policy
   enforcement of it is unavailable in this build; adding `--vm` is not
   offered as a working remedy.
@@ -1749,12 +1842,12 @@ entitlement that the preview already uses.
 | Alternative | Why not |
 | --- | --- |
 | VM only | Heavy for daily use, and Linux programs only (§3.3). |
-| Defend with ES authorization events for the whole run, as Apple suggests | Deadlines while the workload runs, and both custodians would hold authorization subscriptions. Seatbelt's denial is kernel-enforced with no custodian in the loop. The design uses one authorization subscription, held by one custodian during a stop, where every answer is a denial (§4.5). If Seatbelt's signal filter ever regresses, K90 shows it, and authorization events become the fallback. |
+| Rely on ES alone for live protection | Seatbelt denies workload control outside the sandbox independently. Live authorizations provide a second check and enforce one exec for strict vault clients. |
 | Apple's optional third process, a full `es_new_client` defending against system-wide actors | Needs root, Full Disk Access and an installed component. The actors it adds defense against already hold the operator's rights outside every jail. |
 | Fail-closed `AUTH_EXEC` | Measured: a survivor executed a new command after both clients were gone. |
 | One custodian | One crash would leave survivors. Either one of two was enough in 40 of 40 kill trials. |
 | A separate guardian executable with its own process name | A second entitled executable would probably need its own bundle and a second identifier on the pending entitlement request. The only thing it buys is surviving `killall -9 ukai-jail`, which is an explicit external kill. Plain `killall` is already an orderly stop (§4.2). |
-| Binding a credential to its program at accept, by finding which member holds the connection's socket | More code for a check that is racy without a connect-time pin. The attempt-level binding is disclosed instead (decision 4). |
+| Scanning the whole tree to select a TCP client | Ownership can change after a scan. Long-form launches without strict mode retain attempt binding. The strict proxy checks only the pinned single-process agent under the trust assumptions in §4. The Unix transport checks the kernel peer token. |
 | A heartbeat between custodians | It would kill a run that the operator suspended with `Ctrl-Z`. Pipe end-of-file and the wall deadline cover the real cases (§4.6). |
 | A shared-memory membership log, so `gc` could kill every recorded member after both custodians are lost | It gives no verified end, only a longer kill list. It costs sizing, torn writes and write-back on a copy-on-write file system. Cut in review. |
 | A user LaunchAgent watchdog | It is an installed component, and it could only do what `gc` already does. Deferred (§11). |
@@ -1767,15 +1860,15 @@ entitlement that the preview already uses.
 | --- | --- | --- |
 | [jail-v2](jail-v2.md) §8 | J11's lifetime design and its sentence "Do not select a weaker native guarantee merely because these proofs need more work" are replaced by §4 for the native tier. K29 is replaced by K87–K104. K23–K26 move into J16; K24's bridge gains the per-attempt secret (§4.10). | Amendment (decision 1) |
 | [jail-v1](jail-v1.md) §3.3 | The intended native contract requires verified custody under §4.5's root-entry and sequence assumptions, with the both-lost residual (§4.6); no live acceptance run or kernel-bound lifetime is claimed. | Amendment (decision 1) |
-| jail-v1 L02, M01 | Intended native contract: each custodian lost alone ends the tree within a bound; both lost is the residual (K95). Execution is currently off by default; the development opt-in and all required probes are necessary. Native live clauses remain untested. | Row amendments (decision 1) |
-| jail-v1 receipt schema | `lifetime.native.details` for macOS (§4.8), identity kind `macos_audit_token`, `applied.terminal.session` widened from the constant `caller` to `caller` or `relay`, and optional `credentials[].binding`. Linux vault receipts omit `binding`, retaining the rc.4 shape; a native macOS vault entry, if present, carries `binding: attempt` (a schema contract; native staging currently refuses). If present, `binding` is valid only on a macOS vault entry and only as `attempt`; an absent field remains valid. The field addition is optional. | Schema |
+| jail-v1 L02, M01 | Intended native contract: each custodian lost alone ends the tree within a bound; both lost is the residual (K95). Source builds require the entitlement and all required probes. Native release clauses remain untested. | Row amendments (decision 1) |
+| jail-v1 receipt schema | `lifetime.native.details` for macOS (§4.8), identity kind `macos_audit_token`, `applied.terminal.session` widened from the constant `caller` to `caller` or `relay`, and optional `credentials[].binding`. Linux vault receipts omit `binding`, retaining the rc.4 shape; a native macOS vault entry, if present, carries `binding: attempt`. If present, `binding` is valid only on a macOS vault entry and only as `attempt`; an absent field remains valid. The field addition is optional. | Schema |
 | jail-v1 §6.1, §14.2 | `gc --abandon ATTEMPT`, and macOS `gc` records `gc_custody_verified`, `gc_killed_target` and `gc_abandoned` (§4.9). | Addition |
 | `profiles.rs` macOS baselines | `observe = on` over `macos-closed-v1` and a preferred `build` memory ceiling (§4.10). | Baseline |
 | [jail-launch-and-summary](jail-launch-and-summary.md) §3.3 (J12) | The macOS group-writable rule (§4.11). | Amendment |
 | jail-launch-and-summary §4 (J13), `ukai.jail.summary/1` | The survivors line names native custody (§4.8). | Addition |
 | [jail-interactive-sessions](jail-interactive-sessions.md) §3 (J14) | macOS terminal mode is the pty relay (decision 3). X05 does not hold for macOS terminal runs. | Amendment |
 | jail-v1 §6.1, §6.3 (J18) | `--vm`, `vm stop`, and the kernel-bound lifetime key with its narrowing row and requirement name (§6). | Addition |
-| `crates/ukai-jail` | Default native refusal; development-gated preparation, guardian and launcher modes, and the ES shim. Credential/vendor staging refuses. J17 attaches the declared observer before release; strict startup failure refuses. | Implementation |
+| `crates/ukai-jail` | Signed preview with guardian and launcher modes, ES shim, vault and vendor state. J17 attaches the declared observer before release; strict startup failure refuses. | Implementation |
 | `crates/ukai-jail/vm` | The warm service, guest controller, package builder and measurement harnesses exist. The 15 November signed-image proof backs twelve disk/seed-bound guest admissions, including derived execution-boundary and vault-only components. Normal rebuilt-host and vendor workflow qualification remains pending; K108–K113 stay `untested` (§6). | Implementation |
 | Installer, [RELEASING](../RELEASING.md) | The Mac bundle, provisioning profile and notarization, and the protected-Mac release run. | Procedure |
 | [roadmap](../roadmap.md), [guide](../guide.md) | Record Apple's answer and the two tiers, and explain the native boundary and `--vm`. | Guide |
@@ -1931,12 +2024,12 @@ to each remaining question. These are those answers:
    filter, and it is one design for every macOS release. Its cost, the relay
    code and X05's byte equality for terminal runs, is the one J14 had already
    accepted as its fallback.
-4. **An attempt-level credential binding, disclosed** (`binding: attempt`).
-   This is the future native vault contract. The current implementation
-   refuses native credential/vendor staging, including `ukai-jail claude`.
-   Linux vault receipts omit `binding`; the optional macOS field, when
-   present, is only `attempt`. The socket-holder check is dropped because it
-   would be racy without a connect-time pin (§7).
+4. **Explicit credential binding.** Native vault requests default to
+   `binding: attempt`. Operator profiles
+   requiring an executable binding refuse before credential acquisition.
+   Linux vault receipts omit `binding`. Both strict macOS modes record
+   `first_agent_exec`. Check the transport and peer authority to
+   distinguish Unix peer tokens from TCP ownership at admission (§7).
 5. **Order, amended 2026-11-01 (§13).**
    - **First, a measurement spike in the development VM**, because these rows
      can still change the design: K92 (drain proof and freeze), K93 (event
@@ -1946,7 +2039,7 @@ to each remaining question. These are those answers:
      and performance. Development-VM evidence does not replace protected-Mac
      acceptance with the approved entitlement.
    - **Then expand native compatibility and complete J18.** J18 may progress
-     independently while entitlement approval is pending, but its availability
+     independently, but its availability
      neither qualifies native execution nor silently substitutes Linux for Mac
      programs. This supersedes the previous J18-before-J17 implementation order.
    - **Apple (updated 2026-11-01):** §11's question 1 is answered in the
@@ -2066,10 +2159,8 @@ The intended operator journey, after implementation and qualification:
 
 ### 13.3 Implementation sequence and deliverables
 
-Each step has a concrete exit condition. Build the workflow incrementally
-behind the development opt-in; remove that requirement from a supported
-package only after step 6. No individual successful demo enables native by
-default.
+Each step has a concrete exit condition. Use an entitled development build
+for incremental tests. A supported release requires step 6.
 
 1. **Qualify the custody foundation and align the contract.** Work in
    `src/platform/macos/{custody,guardian,es,boundary.rs,sandbox.rs}` under
@@ -2120,7 +2211,7 @@ credentials, packaging and K104 remain; NC01 stays open.
    Diagnostics must name the problem and a specific safe remedy. Test clean
    install, upgrade and removal in a disposable account; upgrades preserve
    credentials/state and removal does not silently delete them. **Exit:** NC02;
-   no shipping until entitlement approval and K104.
+   distribution signing and K104 are still required.
 3. **Connect vault, launch and persistent state.** Implement the native paths
    across `macos/boundary.rs`, `macos/bridge.rs`, `credentials.rs`,
    `credential_store.rs`, `launch_profile.rs` and the state/lease modules.
@@ -2158,7 +2249,7 @@ credentials, packaging and K104 remain; NC01 stays open.
    §13.5. **Exit:** NC09–NC11, K103 and K105–K107 evidence.
 6. **Qualify the installed release candidate end to end.** Run the complete
    journey and fault matrix on a SIP-enabled Mac with the approved profile,
-   using the installed signed build without the development opt-in. Rerun every
+   using the installed signed release build. Rerun every
    existing applicable release gate, including the OpenCode/K26 obligations;
    the Claude focus does not waive them. Publish the exact supported combination,
    evidence and limitations only after NC12 and the existing gates pass. Complete

@@ -7,6 +7,8 @@ main() (
     repository=https://github.com/monocursive/ukai
     version=0.2.0
     macos_version=0.1.0-preview.1
+    native=false
+    native_action=install
     version_selected=false
     prefix=${HOME:?HOME must be set}/.local/bin
     bin_selected=false
@@ -41,9 +43,12 @@ main() (
 Usage: bash install.sh [--version VERSION] [--bin-dir /absolute/path]
                        [--allow-downgrade]
        bash install.sh [--version VERSION] [--vm-prefix /absolute/path]
+       bash install.sh --native --from-dir DIR [install|recover|remove]
 
 Linux: installs Ukai Jail $version into ~/.local/bin on x86_64 and ARM64.
-macOS: installs the Ukai VM preview $macos_version under ~/.local/share,
+macOS --native: use the pinned local Apple Silicon preview ZIP in DIR.
+Requires macOS 27+ and Xcode developer tools. No VM or download fallback.
+macOS without --native: installs the Ukai VM preview $macos_version under ~/.local/share,
 with a command in ~/.local/bin. --vm-prefix changes the root containing bin and share.
 Pre-rename releases retain their ouro-jail / ouro-vm commands and package paths.
 Apple Silicon and macOS 27+ are required; Intel Macs are unsupported.
@@ -66,6 +71,10 @@ EOF
     }
     while [ "$#" -gt 0 ]; do
         case "$1" in
+            --native) native=true; shift ;;
+            install|recover|remove)
+                [ "$native" = true ] && [ "$#" = 1 ] || fail 'put the native action last after --native'
+                native_action=$1; shift ;;
             --version|--bin-dir|--prefix|--vm-prefix|--base-url|--from-dir)
                 if [ "$#" -lt 2 ] || [ -z "${2-}" ]; then fail "$1 needs a value"; fi
                 case "$1" in
@@ -82,6 +91,36 @@ EOF
         esac
     done
     system=$(uname -s)
+    if [ "$native" = true ]; then
+        [ "$system:$(uname -m)" = Darwin:arm64 ] || fail 'native preview requires Apple Silicon'
+        [ -n "$source_dir" ] && [ -z "$base" ] && [ "$bin_selected" = false ] &&
+            [ "$vm_prefix_selected" = false ] && [ "$version_selected" = false ] &&
+            [ "$allow_downgrade" = false ] || fail 'use --native --from-dir DIR [install|recover|remove]'
+        # Local candidates have a separate pin and never use the VM download path.
+        native_archive=ukai-0.2.0-native.2-macos-arm64.zip
+        native_sha256=364037d3a7bfa77fa7c7f23b13da522cc352a4dd5653e3afee9dbe6e0281e1c2
+        archive="$source_dir/$native_archive"
+        [ -f "$archive" ] && [ ! -L "$archive" ] || fail "expected a regular $native_archive in $source_dir"
+        work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/ukai-native.XXXXXXXX")
+        /bin/cp -- "$archive" "$work/candidate.zip"
+        actual=$(/usr/bin/shasum -a 256 "$work/candidate.zip")
+        [ "${actual%% *}" = "$native_sha256" ] || fail 'native preview SHA-256 mismatch'
+        (umask 022; /usr/bin/ditto -x -k "$work/candidate.zip" "$work/package")
+        set -- "$native_action"
+        if [ "$native_action" = install ]; then
+            set -- install --package "$work/package/Ukai"
+        fi
+        # Import only the authenticated scripts and the system Python libraries.
+        /usr/bin/python3 -I -B -c '
+import runpy, sys
+sys.path.insert(0, sys.argv.pop(1))
+runpy.run_module("install", run_name="__main__")
+' "$work/package/Ukai" "$@"
+        if [ "$native_action" = install ]; then
+            printf 'Installed the native preview. Add ~/.local/bin to PATH and run ukai doctor --profile agent.\n'
+        fi
+        exit 0
+    fi
     if [ "$system" = Darwin ] && [ "$version_selected" = false ]; then version=$macos_version; fi
     version=${version#ukai-jail-v}
     version=${version#ukai-vm-v}

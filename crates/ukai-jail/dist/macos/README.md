@@ -3,9 +3,9 @@
 This is maintainer packaging and installation tooling, requiring Python 3.11+
 and Apple Silicon macOS 27+. It is **not a supported native release**. An unsigned
 stage proves layout and build provenance only. Native execution is the default
-on macOS and requires a signed, entitled executable. The native proxy
-vault defaults to attempt-wide credentials. Single-process clients can use
-the strict Unix adapter or opt in to the strict HTTP proxy.
+on macOS and requires a signed, entitled executable. The Claude Code and OpenCode shortcuts enable a private workspace,
+strict HTTP proxy and offline command tool by default. Long-form launches
+without strict mode use attempt-wide binding. See the [candidate install guide](INSTALL.md).
 File credentials and operator-defined executable
 bindings refuse. See the [native guide](../../../../docs/guide.md#native-macos-preview).
 NC02, K104 and protected-host workflow acceptance are not satisfied by packaging.
@@ -113,7 +113,29 @@ python3 -B crates/ukai-jail/dist/macos/shell_security.py --app "$app" --python "
 For the [hosted checks](../../../../docs/benchmarks/jail/native-hosted-agents-2026-12-16.md),
 use the separate `hosted_agents.py` fixture. Each invocation can spend API
 credits. It requires `--allow-paid` and uses only a generated inventory
-project. No hosted calls are part of unit tests.
+project. No hosted calls are part of unit tests. Use `--agent claude` or
+`--agent opencode` for Anthropic. For OpenCode with OpenAI use
+`--agent opencode --provider openai`. The default credential ID matches
+the provider. Use `--credential ID` to select a different local label.
+The Mac shortcuts supply isolation and the offline shell during these checks.
+
+For the multi-file Node task use `settlements.py`. The two baseline tests
+must fail. The agent sees the generated checkout and public tests. Independent
+verification adds ten withheld cases and 100 randomized batches. Transcripts
+and API keys are excluded from the summary. Select one paid run explicitly.
+
+```sh
+python3 -B crates/ukai-jail/dist/macos/settlements.py --app "$app" --baseline
+python3 -B crates/ukai-jail/dist/macos/settlements.py --app "$app" --agent claude --allow-paid
+python3 -B crates/ukai-jail/dist/macos/settlements.py --app "$app" --agent opencode --provider openai --allow-paid
+python3 -B crates/ukai-jail/dist/macos/settlements.py --app "$app" --replay /path/to/monthly.cjs
+```
+
+To measure the startup and terminal budgets, run
+`python3 -B crates/ukai-jail/dist/macos/latency.py --app "$app"`.
+This uses a temporary synthetic key and a local readiness marker. It
+prints raw direct/native pairs in nanoseconds and exits nonzero if either
+budget is missed.
 
 The optional login job is a **reconciler**. It verifies recorded drains and
 reports unresolved attempts through the CLI. Its launch configuration has
@@ -155,7 +177,7 @@ Build a local extension archive without downloading tooling. In VS Code or
 Cursor, choose **Extensions → Install from VSIX** and select the new file.
 Open a trusted local project and search the command palette for **Ukai**.
 The extension launches a process task with an argument array. It defaults
-to the development app path above. To choose another trusted CLI, set
+to `~/Applications/Ukai.app` and falls back to the development app path. To choose another trusted CLI, set
 `ukai.executable` to an absolute path in User Settings. Workspace settings
 cannot override it. These packaging commands require fresh output paths.
 
@@ -189,7 +211,7 @@ The package contains one executable:
 
 ```text
 Ukai.app/Contents/Info.plist
-Ukai.app/Contents/MacOS/ukai-jail
+Ukai.app/Contents/MacOS/ukai
 Ukai.app/Contents/Resources/LICENSES.txt
 Ukai.app/Contents/Resources/provenance.json
 ```
@@ -251,6 +273,23 @@ does not confer trust. Local development signing does not verify the Developer
 ID distribution path. A consumer download/archive and its quarantine
 behavior still need release qualification on a normally protected clean Mac.
 
+## Prepare a local preview archive
+
+Use the reviewed source directory for this step. The archiver includes the
+app, manifest, two installation modules and INSTALL.md. It checks the Apple
+ticket, signature and file hashes again after extracting the archive.
+
+```sh
+python3 -B native.py archive --package /path/to/stapled --out /path/to/ukai-0.2.0-native.2-macos-arm64.zip
+```
+
+Record the resulting SHA-256 and filename in the native section of the root
+`install.sh`. Keep the local candidate separate from public download pins.
+Test the exact installer with the ZIP, including a refused modified copy.
+Staging requires Python 3.11+. The native installer uses Apple's developer
+tools Python in isolated mode. The normal install path checks the publisher,
+ticket and a real isolated Darwin command before committing the transaction.
+
 ## Per-user installation and recovery
 
 ```sh
@@ -262,8 +301,10 @@ python3 install.py remove
 python3 install.py recover
 ```
 
-The installer places the real app in `~/Applications/Ukai.app` and links
-`~/.local/bin/ukai-jail` to its executable. Add `~/.local/bin` to PATH yourself;
+The installer places the app in `~/Applications/Ukai.app` and writes
+a mode 0700 launcher at `~/.local/bin/ukai`. It quotes the absolute
+bundle path and forwards the original argument list. A symlink can break
+the native re-exec path. Add `~/.local/bin` to PATH yourself;
 shell startup files are not edited. Normal installation requires actual Developer
 ID and stapled Apple distribution validation on the staged copy. The explicit
 unsigned option accepts only an unsigned candidate, and implies no runtime
@@ -279,7 +320,7 @@ refuses further changes until `recover` validates and restores its owned bytes
 closed for manual inspection. This is process-interruption recovery, not a
 claim of power-loss atomicity or protection from a malicious same-user process.
 
-Removal deletes only the recorded app and its matching command symlink. An
+Removal deletes only the recorded app and its matching command script. An
 unrelated replacement command is preserved. It does not touch credentials,
 receipts, projects, operator configuration, `UKAI_DATA_DIR`, or parent directories.
 The small lock remains to avoid lock-inode races. No sudo is required or accepted.

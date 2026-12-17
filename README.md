@@ -2,115 +2,206 @@
 
 # Ukai
 
-**Zero-secret-exposure sandbox for coding agents and command-line tools.**
+**Let your coding agent run on its own without handing it your machine.**
 
-Ukai runs coding agents (`claude`, `codex`, `opencode`, `gemini`) and arbitrary
-commands under explicit filesystem, network-proxy, and resource boundaries —
-locally (`ukai claude`) and in CI (`monocursive/ukai/action`). Real API keys
-stay in a host-side credential vault and are injected only in flight to
-authorized endpoints; the sandboxed process only ever sees a placeholder. Every
-attempt ends with a fast, honest receipt of what was enforced and what remains
-unobserved.
+Ukai runs Claude Code, OpenCode or any other command in a Linux
+sandbox that the agent can't see or change. The agent gets your repository.
+Your home directory, SSH keys and other projects don't exist inside the
+sandbox. Your API key stays on the host, and Ukai adds it to the agent's
+requests on the way out. The agent can reach only its provider and the hosts you
+allow. Every run ends with a receipt: what was enforced, how the run ended, and
+what Ukai couldn't observe.
 
-[Website](https://ukai.sh/) · [Architecture](docs/ARCHITECTURE.md) ·
-[User guide](docs/guide.md) · [Roadmap](docs/roadmap.md) ·
-[Operator reference](docs/specs/jail-v1/operating.md)
+[Website](https://ukai.sh) · [Guide](docs/guide.md) ·
+[GitHub Action](action/README.md) · [Roadmap](docs/roadmap.md)
 
-## Two doors
+**On a Mac?** The [notarized preview](docs/guide.md#native-macos-preview)
+runs Claude Code and OpenCode directly on Apple Silicon without a VM.
+The shortcuts start in a private copy and allow offline commands without
+further confirmation. Inspect edits with `ukai review`. The candidate is
+[still in local testing](docs/benchmarks/jail/native-candidate-2026-12-16.md).
+[Codex is deferred](docs/guide.md#codex-on-macos).
 
-### 1. Local (`ukai`)
+## Try it in a minute
 
-Store a provider token once in the vault, then wrap your existing agent or run
-an untrusted command in one line (`ukai-jail` remains installed as a 100%
-compatible alias):
-
-```sh
-# Store an API key once (stdin only, never echoed, never enters the sandbox)
-ukai auth set anthropic
-
-# Run an agent in the current repository with vaulted credentials & chokepoint telemetry
-ukai claude
-
-# Autonomous run: keep the host checkout untouched in a CoW overlay, then review
-ukai run --launch claude --from-path --isolate -- -p "fix the failing test"
-ukai diff --stat
-ukai apply          # or: ukai discard
-
-# Run tests or build scripts completely offline with a pinned toolchain
-ukai run --profile tool --toolchain rust --limit wall=60s -- cargo test
-```
-
-### 2. CI (`monocursive/ukai/action`)
-
-Run coding agents or untrusted scripts on GitHub-hosted Ubuntu runners with
-vaulted secrets, Copy-on-Write isolation (`isolate: true`), and a reviewed
-`overlay.patch` + receipt artifact (see [`action/README.md`](action/README.md)):
-
-```yaml
-- uses: actions/checkout@v4
-  with:
-    persist-credentials: false
-- uses: monocursive/ukai/action@<commit>   # ukai-jail-action-v0.2.0
-  with:
-    launch: claude
-    isolate: true
-    toolchains: rust
-    args: |
-      -p
-      fix the failing test
-      --dangerously-skip-permissions
-    credentials: anthropic=ANTHROPIC_API_KEY
-  env:
-    ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-```
-
-## Release status and platform support
-
-- **Linux x86_64 and ARM64 (native):** [Stable 0.2.0](https://github.com/monocursive/ukai/releases/tag/ukai-jail-v0.2.0)
-  is qualified on Ubuntu 26.04.1 LTS with bubblewrap 0.11.1, reference cgroup
-  delegation, and ptrace observation (`x86_64` kernel 7.0.0-31-generic and
-  `ARM64` kernel 7.0.0-43-generic). Check any Linux host — and print targeted
-  Ubuntu 24.04 AppArmor / bubblewrap remediation — with `ukai doctor --fix`.
-  [Public install verification](docs/benchmarks/jail/release-0.1.1-linux.md) ·
-  [ARM64 qualification](docs/benchmarks/jail/arm64-stable-qualification-2026-11-23.md) ·
-  [Linux runtime audit](docs/security-audit-2026-11-18-linux.md).
-- **Apple Silicon macOS (warm Linux ARM64 microVM):** The published preview
-  [0.1.0-preview.1](https://github.com/monocursive/ukai/releases/tag/ouro-vm-v0.1.0-preview.1)
-  runs offline Linux ARM64 commands on macOS 27+. On source builds, macOS
-  execution is unified on the warm Linux ARM64 microVM (`ukai` + `ukai-vm`):
-  selected automatically whenever a prepared VM image is installed, with the
-  credential vault and egress proxy running directly on the macOS host over
-  vsock port `1025` (zero guest NIC), interactive PTY relay, full policy carry,
-  `--isolate` diff/apply, and `ukai vm status|stop|reset`. Workloads inside the
-  microVM execute **Linux ARM64** binaries, not macOS Mach-O binaries or Xcode
-  SDKs. Native macOS Endpoint Security custody (J16/J17) is retired. See
-  [ARCHITECTURE.md](docs/ARCHITECTURE.md) and the
-  [Mac quickstart](docs/guide.md#macos-vm-preview).
-
-Ukai was called Ouroboros until 15 October 2026. Earlier releases used
-`ouro-jail` / `ouro-vm`; current releases install `ukai` alongside the
-`ukai-jail` compatibility name.
-
-## Install
-
-### Prebuilt installer (Linux x86_64/ARM64 & Apple Silicon macOS)
-
-The Bash installer embeds pinned SHA-256 checksums and requires no Rust
-compiler or sudo:
+You need Linux (Ubuntu 26.04 is the tested host). On Ubuntu 24.04, another
+distribution or a Mac, check [where it runs](#where-it-runs) first.
 
 ```sh
+sudo apt install bubblewrap
 curl --proto '=https' --tlsv1.2 -fsSL https://ukai.sh/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
-ukai version --json
-ukai doctor --profile tool
 ```
 
-On Linux, install `bubblewrap` (>= 0.11.1) first or run `ukai doctor --fix` for
-copy-pasteable Ubuntu 24.04/26.04 setup commands.
+The installer checks a pinned SHA-256 and puts one binary, `ukai`, in
+`~/.local/bin`. It doesn't need sudo or a compiler.
 
-### Build from source
+Next, see the boundary. No account or API key is needed. Run this from a
+project directory, not from your home directory:
 
-Requires Rust 1.98.1 (`rust-toolchain.toml`) and (on Linux) `bubblewrap`:
+```sh
+mkdir ukai-demo && cd ukai-demo
+ukai run --profile tool -- sh -c "ls $HOME/.ssh; curl -sS https://example.com; echo ok > proof.txt"
+```
+
+```text
+ukai-jail: terminal: attached (/dev/pts/1) · wall 8h · …
+ls: cannot access '/home/you/.ssh': No such file or directory
+curl: (6) Could not resolve host: example.com
+ukai-jail: settled · exited 0 · 30ms exec→settled · survivors: none (verified)
+…
+```
+
+The command can't see your SSH keys and has no network, but it can still write
+to its workspace (`cat proof.txt` prints `ok`).
+
+Now run your agent. Store the key once, then launch from inside a git
+repository:
+
+```sh
+ukai auth set anthropic     # paste a Claude Console API key, press Enter, then Ctrl-D
+cd ~/code/your-repo
+ukai claude                 # Claude Code, sandboxed, in this repository
+```
+
+With a Claude subscription, run `claude setup-token` and store the token with
+`ukai auth set claude-oauth` instead. To review an autonomous run before any
+file on disk changes, run it in a copy-on-write overlay:
+
+```sh
+ukai run --launch claude --from-path --isolate -- \
+  -p "fix the failing test" --dangerously-skip-permissions
+ukai diff         # review what changed
+ukai apply        # or: ukai discard
+```
+
+`--dangerously-skip-permissions` removes Claude Code's own prompts. Under
+Ukai, the sandbox is the boundary. Never use that flag outside it.
+
+### Working on a Mac
+
+The [native development build](docs/guide.md#daily-development-on-macos)
+can detect your stack with `ukai test --plan`. Run isolated tasks with
+`ukai install`, `ukai build` and `ukai test`. Use `ukai dev` for a loopback
+Node preview, then `ukai review` and `ukai apply --interactive` to choose
+what lands in the checkout. The [local integrations](crates/ukai-jail/dist/macos/README.md#local-development-integrations)
+include a Mac menu and a VS Code/Cursor extension.
+
+## What Ukai enforces
+
+| | |
+| --- | --- |
+| **Files** | The agent sees system programs, the workspace and a scratch directory. Your home directory isn't mounted. `--ro` and `--rw` grant more. |
+| **Network** | `tool` and `build` have no network. Agent profiles reach the provider's API and any host you add with `--allow-host`, through a proxy on the host. |
+| **Secrets** | API keys stay in Ukai's vault on the host. The agent holds a placeholder, and the proxy adds the real key only to requests to the provider, sent by the agent's own binary. |
+| **Edits** | `--isolate` writes to an overlay. `ukai diff` shows the changes, and `ukai apply` copies them back. `.git` and `.ukai` are never applied. Workflow and build files need `--allow-sensitive`. |
+| **Time and resources** | Deadlines and memory, process and CPU limits cover the whole process tree. A run settles only after every process is verified gone. |
+| **Receipt** | Each run writes `jail.json` and prints a short summary of the limits applied, the hosts allowed and denied, how often each credential was used, and what wasn't observed. |
+
+The Linux kernel enforces all of this: user, mount, PID and network
+namespaces through bubblewrap, plus seccomp, cgroups v2 and a proxy on the
+host. Nothing runs inside the agent's process, so the agent can't turn the
+sandbox off. Ukai needs no container image and no daemon.
+
+## Where it runs
+
+| Platform | Status |
+| --- | --- |
+| Ubuntu 26.04 LTS, x86_64 and ARM64 | **Stable 0.2.0.** Qualified on the reference hosts. Install bubblewrap with apt. |
+| Ubuntu 24.04 LTS | Needs a one-time sudo setup: build bubblewrap 0.11.1 and load one AppArmor profile for that binary. `ukai doctor --fix` prints the commands. Not qualified. |
+| Other Linux (glibc 2.39+, bubblewrap 0.10+) | Not tested. Run `ukai doctor` to see whether your host can enforce each profile. |
+| GitHub Actions (`ubuntu-24.04`, `ubuntu-24.04-arm`) | [`monocursive/ukai/action`](action/README.md) does the 24.04 setup on the runner. |
+| macOS on Apple Silicon | The [signed local preview](docs/guide.md#native-macos-preview) runs Claude Code and OpenCode directly on macOS 27+. The shortcuts use the [strict proxy and offline shell](docs/guide.md#offline-shell-for-claude-code-and-opencode) by default. [Codex is unavailable](docs/guide.md#codex-on-macos). The public installer still delivers the [offline Linux VM preview](docs/guide.md#macos-vm-preview). |
+
+## Agents
+
+| Agent | Command | Credential (`ukai auth set …`) | Tested |
+| --- | --- | --- | --- |
+| Claude Code | `ukai claude` | `anthropic` (API key) or `claude-oauth` (`claude setup-token`) | Recorded: 2.1.302, interactive and headless, setup token, Ubuntu 26.04 x86_64. Mac preview 2.1.345 with Anthropic. |
+| OpenCode | `ukai opencode` | `anthropic` or `openai` | Recorded: 1.18.32 with an Anthropic key through an operator profile. Mac preview 2.5.1 with Anthropic and OpenAI. |
+
+The agent must already be installed and on your `PATH`. Each recorded
+combination is listed in the
+[compatibility records](docs/specs/jail-v1/agent-compatibility.md). Every other
+version or host is experimental. The Linux 0.2.0 Codex profile has a
+[separate compatibility issue](docs/guide.md#opencode-and-codex).
+
+## In CI
+
+The action runs an agent or a script in the sandbox on a GitHub-hosted runner.
+It vaults the secret, puts the run's summary on the job page, and uploads the
+receipt after scanning every file for that secret:
+
+```yaml
+permissions:
+  contents: read
+jobs:
+  agent:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: curl -fsSL https://claude.ai/install.sh | bash
+      - uses: monocursive/ukai/action@a1089a07d5f80a67c6708dad46de4aeec5105a9d  # ukai-jail-action-v0.2.0
+        with:
+          launch: claude
+          args: |
+            -p
+            fix the failing test
+            --dangerously-skip-permissions
+          credentials: anthropic=ANTHROPIC_API_KEY
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+See [`action/README.md`](action/README.md) for every input, including
+`isolate: true`, which exports the agent's changes as a patch (not yet covered
+by the action's self-test).
+
+## What Ukai doesn't protect
+
+- The agent can change any file you make writable. It can also send anything
+  it can read to the hosts you allow, including the model provider.
+- By default, Ukai enforces every boundary but doesn't trace each file write
+  or process. Pass `--trace` to record them. It's slower on file-heavy work.
+- Containment depends on the host kernel. A kernel exploit can escape.
+- An allowed server could send a vaulted key back in a response.
+
+The [guide](docs/guide.md#understand-the-boundary) covers these limits in
+more detail, including what an `agent` run can still do to `.git`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `ukai claude` · `opencode` | Run that agent from your `PATH` in the current git repository |
+| `ukai run [FLAGS] -- CMD` | Run any command under a profile (`tool`, `agent`, `build`) |
+| `ukai auth set\|ls\|rm` | Manage vaulted credentials. It reads from stdin and never prints a secret. |
+| `ukai diff` · `apply` · `discard` | Review, apply or drop the changes from an `--isolate` run |
+| `ukai log [--summary]` | Show the latest run's journal or summary |
+| `ukai explain` | Print the resolved policy without running anything |
+| `ukai doctor [--fix]` | Check that this host can enforce a profile and print setup commands |
+| `ukai learn -- CMD` | Run once with tracing and propose the read paths and hosts it needed |
+| `ukai init` · `ukai allow` | Draft a project `ukai.toml` and approve its requests |
+
+Useful `run` flags: `--isolate`, `--allow-host HOST`, `--ro PATH`, `--rw PATH`,
+`--limit wall=10m`, `--limit mem=4GiB`, `--toolchain rust|python|node|go`,
+`--registry crates|pypi|npm|go`, `--trace`.
+
+## Evidence
+
+- [Linux runtime security audit](docs/security-audit-2026-11-18-linux.md) and
+  [earlier audits](docs/)
+- [Agent compatibility records](docs/specs/jail-v1/agent-compatibility.md)
+- [Install verification](docs/benchmarks/jail/release-0.1.1-linux.md) and
+  [ARM64 qualification](docs/benchmarks/jail/arm64-stable-qualification-2026-11-23.md)
+- [Ukai Arena](https://ukai.sh/arena/): measured agent runs with and without
+  the sandbox, corrections included
+- [Operator reference](docs/specs/jail-v1/operating.md): configuration,
+  receipt fields and exit codes
+
+## Build from source
 
 ```sh
 git clone --branch dev https://github.com/monocursive/ukai.git
@@ -118,135 +209,13 @@ cd ukai
 cargo +1.98.1 build --release --locked -p ukai
 mkdir -p "$HOME/.local/bin"
 install -m 0755 target/release/ukai "$HOME/.local/bin/ukai"
-ln -sf ukai "$HOME/.local/bin/ukai-jail"
-export PATH="$HOME/.local/bin:$PATH"
-
-ukai version
-ukai doctor --profile tool --fix
 ```
 
-Install the binary outside any workspace you intend to make writable: Ukai
-refuses a writable grant that exposes its own executable.
-
-### Local packaging templates (Homebrew & Debian `.deb`)
-
-Ready-to-publish distribution templates live in
-[`crates/ukai-jail/dist/`](crates/ukai-jail/dist/README.md):
-
-- **Homebrew formula template:**
-  [`crates/ukai-jail/dist/homebrew/ukai.rb`](crates/ukai-jail/dist/homebrew/ukai.rb)
-  (installs `ukai` + `ukai-jail` symlink).
-- **Debian / Ubuntu `.deb` builder:**
-  [`crates/ukai-jail/dist/deb/build_deb.sh`](crates/ukai-jail/dist/deb/build_deb.sh)
-  (packages `/usr/bin/ukai`, `/usr/bin/ukai-jail -> ukai`, optional bundled
-  `/usr/libexec/ukai/bwrap`, and the scoped `/etc/apparmor.d/ukai-bwrap` profile
-  for Ubuntu 24.04/26.04 LTS).
-
-## CLI overview
-
-| Command | Purpose |
-| --- | --- |
-| `ukai claude [ARGS...]` | Launch a bundled vault-backed agent (`claude`, `codex`, `opencode`, `gemini`) from `PATH` in the current repo |
-| `ukai run [FLAGS] -- CMD` | Run any command under an explicit policy (`--profile`, `--isolate`, `--toolchain`, `--registry`, `--allow-host`, `--limit`, `--trace`) |
-| `ukai auth ls\|set\|rm` | Manage vaulted credentials (`credential` alias; reads stdin only, never prints secrets) |
-| `ukai diff` / `apply` / `discard` | Review, merge (with sensitive-path guards), or drop `--isolate` overlay changes |
-| `ukai init` | Detect project toolchains and draft a commented `ukai.toml` |
-| `ukai allow host\|path\|project` | Save repo/global grants or SHA-256-pinned `ukai.toml` `[requests]` approvals |
-| `ukai log [--follow\|--summary]` | Replay or follow an attempt journal (`tail` alias) |
-| `ukai explain [--json]` | Render the exact resolved policy and provenance without probing or running |
-| `ukai doctor [--fix\|--json]` | Probe host enforcement readiness and print copy-pasteable setup fixes |
-| `ukai learn [--adopt] -- CMD` | Run contained with tracing and propose exact read-only paths and hosts |
-| `ukai state ls\|show\|rm` | Inspect or remove per-repo persistent agent state |
-| `ukai gc [--dry-run]` | Reconcile stopped attempts and reclaim leftover state |
-| `ukai vm status\|stop\|reset` | Inspect, stop, or reset the macOS Apple Silicon warm Linux microVM |
-
-## How enforcement works
-
-The Rust supervisor enforces permissions outside the child process:
-
-- **Filesystem:** On Linux, bubblewrap creates user, mount, PID, network, IPC,
-  and UTS namespaces from declared roots. Your home directory and environment
-  are not inherited wholesale. Use `--ro`, `--rw`, and `--deny-read` for
-  explicit overrides. In-place runs protect root `.git` / `.git/hooks` +
-  `.git/config` and `.ukai` in O(1) time (`protected_coverage = "root_only"`
-  default).
-- **Copy-on-Write isolation (`--isolate`):** Mounts the host workspace read-only
-  beneath a private `overlayfs` upper layer (on both Linux and the macOS warm
-  microVM), then exposes changes through `ukai diff`, `ukai apply`, and
-  `ukai discard`. Protected `.git/**` and `.ukai/**` paths are never
-  auto-applied; sensitive build/workflow files require `--allow-sensitive`.
-- **Kernel boundary:** Contained profiles apply seccomp, `no_new_privs`, and
-  drop capabilities. Project-local `ukai.toml` files can narrow policy or
-  declare `[requests]`, which are ignored unless the operator approves their
-  exact SHA-256 digest via `ukai allow project`.
-- **Network & credential vault:** `tool` and `build` have no network. `agent`
-  routes TCP HTTP/CONNECT/SOCKS5 traffic through a host-side proxy with
-  explicit host allowlists (`--allow-host HOST[:PORT]`, default `:443`).
-  Vaulted secrets stay outside the sandbox and are substituted in flight (on
-  Linux, bound to the pinned executable via `seccomp_unotify` + `SO_PEERCRED` +
-  `sock_diag`; on macOS, bridged from the zero-NIC microVM over vsock port
-  `1025`).
-- **Lifetime and resources:** Wall deadlines are enforced by the supervisor;
-  delegated cgroup v2 controls enforce PID, memory, swap, storage, inode, and
-  CPU ceilings. A receipt becomes `settled` only after the process tree is
-  verified dead.
-- **Observation:** Default runs use boundary-native chokepoint observation
-  (proxy network/vault telemetry, cgroup limits, verified process-tree death,
-  and race-free exec confirmation) with near-zero overhead. Pass `--trace` (or
-  `--observe on`, `learn`, or `[jail.commands]`) for `ptrace` closed-set
-  syscall tracing (`exec`, `fs.write`, `fs.deny`, direct `net.connect`). Loss
-  of required evidence stops the run; unobserved classes stay explicit.
-
-An agent can still modify files you make writable and send readable data to
-hosts you allow, and an authorized upstream could echo a vaulted secret in a
-response. Inspect grants and review diffs before applying them.
-
-### Profiles and bundled agents
-
-| Profile | Starting policy |
-| --- | --- |
-| `tool` | Writable workspace and scratch, no network; `.git` and `.ukai` protected from writes. |
-| `agent` | Writable workspace, scratch, and temporary agent state; proxied network destinations require explicit grants. |
-| `build` | Read-only inputs and writable scratch; grant output paths explicitly. No network. Requires an explicit memory ceiling. |
-
-*(The uncontained `none` profile was removed in `0.2.0`; run commands directly when no sandbox is needed.)*
-
-Four Tier-1 vault-backed starter launch profiles are embedded: `claude`,
-`codex`, `opencode`, and `gemini`. Use `--toolchain` (`rust`, `python`, `node`,
-`go`) for read-only pinned host toolchains with scratch caches, and opt-in
-TLS-only `--registry` (`crates`, `pypi`, `npm`, `go`) for package registries.
-See the [agent guide](docs/guide.md#run-an-existing-agent) and
-[compatibility register](docs/specs/jail-v1/agent-compatibility.md) for tested
-agent/version combinations.
-
-## Receipts, journals, and scripts
-
-Each attempt saves a canonical `jail.json` receipt, resolved policy, and
-`trace.ndjson` journal under `~/.local/share/ukai/attempts/` (`UKAI_DATA_DIR`
-overrides). Read the receipt alongside the exit code: `125` can mean refusal
-before exec, `1` can mean an evidence or supervision failure after execution,
-and a child's own exit code can overlap either value. See the
-[integration guide](docs/guide.md#for-agents-and-scripts) and
-[receipt schema](docs/specs/jail-v1/jail-receipt.schema.json).
-
-## Repository layout and archived components
-
-- `crates/ukai` + `crates/ukai-jail` + `crates/ukai-records`: primary `ukai`
-  binary (and `ukai-jail` compatibility alias) plus macOS `ukai-vm` host daemon.
-- `action/`: GitHub Action (`monocursive/ukai/action`).
-- `crates/ukai-ledger`: **frozen at Milestone 2**
-  ([`FROZEN.md`](crates/ukai-ledger/FROZEN.md)). Excluded from default Cargo
-  builds (`default-members`) and release packages; kept in workspace contract
-  tests (`cargo test --workspace`) and documented in
-  [`docs/specs/ledger-v1.md`](docs/specs/ledger-v1.md).
-- `fleet/` (Elixir coordinator): **archived** at git tag `archive/fleet-v1`;
-  its historical specification and two-node evidence remain under
-  [`docs/specs/fleet-v1/README.md`](docs/specs/fleet-v1/README.md).
-
-## Development
-
-[Jail v1](docs/specs/jail-v1.md) defines the frozen contracts;
-[ARCHITECTURE.md](docs/ARCHITECTURE.md) documents the end-form architecture.
+This needs Rust 1.98.1 (see `rust-toolchain.toml`). Install the binary outside
+any directory you'll make writable, because Ukai refuses a writable grant that
+exposes its own executable. [ARCHITECTURE.md](docs/ARCHITECTURE.md) and the
+[jail specification](docs/specs/jail-v1.md) describe the design. Before you
+send a change, run these checks:
 
 ```sh
 uv run docs/specs/jail-v1/validate_contract.py
@@ -260,22 +229,25 @@ cargo +1.98.1 run -p xtask -- i02-scan
 cargo +1.98.1 test --workspace -- --test-threads=1
 ```
 
-The [Astro website](website/README.md) renders the user guide and roadmap from
-the same Markdown files and exposes plain-text versions for agents. The previous
-agent runtime remains on `legacy` (tag `thesis-4-preserved`).
+Ukai was called Ouroboros until 15 October 2026. Releases before then
+installed `ouro-jail`, and current releases also install `ukai-jail` as an
+alias of `ukai`. The ledger (`crates/ukai-ledger`) is frozen, and the earlier
+agent runtime is on the `legacy` branch.
 
 ## Contributing
 
-I accept AI-generated and AI-assisted pull requests. All contributions must
-meet the same quality standards: focused scope, correct and maintainable code,
-alignment with the project contracts, and relevant tests or reproducible
-validation. Explain the problem, the change, and how you verified it. Security
-and compatibility claims need evidence for the affected build and platform.
+AI-assisted pull requests are welcome and held to the same bar: a focused
+scope, correct code, tests or a reproducible check, and an explanation of
+the problem, the change and how you verified it. Security and compatibility
+claims need evidence for the build and platform they're about.
 
 **I reserve the right to close any pull request that does not meet the project's
 quality standards, without explanation.**
 
+Bug reports are most useful with the command, `ukai version`, your OS and
+kernel, and the relevant receipt fields. Remove private paths and secrets
+before you post them.
+
 ## Licence
 
-Ukai is licensed under the [MIT licence](LICENSE).
-Copyright © 2026 Monocursive.
+[MIT](LICENSE). Copyright © 2026 Monocursive.

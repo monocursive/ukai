@@ -1,11 +1,10 @@
 # Endpoint Security entitlement request
 
-**Submitted by the operator on 2026-09-29; awaiting Apple review.**
-Request ID: `S9YJTLLH28`. The confirmation page was verified in Brave under the
-Monocursive developer account. Apple says it will review the request and
-contact the applicant with a status update; it gives no review deadline.
-Submission is not entitlement approval. This is separate from the deferred
-minisign/release-repository decision.
+**Granted.** The operator submitted request `S9YJTLLH28` on 2026-09-29 and
+shared Apple's grant on 2026-12-16. Xcode provisioned the explicit Ukai App ID.
+The [signed local tests](native-macos-2026-12-16.md) verified the restricted
+entitlement on a Mac with SIP enabled. Developer ID distribution, notarization
+and release acceptance remain separate.
 
 Submitted through [Apple's System Extension entitlement request](https://developer.apple.com/contact/request/system-extension/).
 The prepared request text is retained below.
@@ -14,8 +13,7 @@ The prepared request text is retained below.
 
 - Organization/team: Monocursive, `64SGQ348QJ`.
 - Product: Ouroboros / `ouro-jail`, a pre-release local execution sandbox.
-- Proposed App ID: `com.monocursive.ouroboros.jail`.
-  This identifier has **not** been registered by this task.
+- App ID: `com.monocursive.ouroboros.jail`.
 - Entitlement: `com.apple.developer.endpoint-security.client`.
 - Requested use: development testing and eventual Developer ID distribution.
   Ask Apple which provisioning and App ID configuration they require for

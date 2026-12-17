@@ -116,13 +116,18 @@ ukai-jail doctor --launch NAME --from-path [--json]
 
 - **The alias.** When the first word is not a built-in verb, it names a
   launch profile (operator file first, then embedded, exactly as
-  `--launch` resolves today). Every following word is passed to the agent
-  verbatim; the alias parses no jail option, so an agent flag can never be
-  taken for a jail flag. It is exactly
-  `ukai-jail run --launch NAME --from-path -- ARG...`: same policy digest,
-  same argv digest. Use the long form to add jail options. The fleet front
-  door `ukai` does not forward `ukai NAME`; the alias belongs to `ukai-jail`
-  alone.
+  `--launch` resolves today). In the development build both `ukai` and
+  `ukai-jail` dispatch through this code. Consume only a leading sequence
+  of `--isolate`, `--vault-ttl`, `--vault-uses`, `--vault-origin` and
+  `--vault-path` options. Native adapters may also use `--strict-vault` and
+  subsequent `--tool` grants, or `--strict-proxy`, `--agent-shell` and
+  `--shell-toolchain`. Stop at the first other word, or consume one
+  explicit `--` separator. The result is equivalent to
+  `run --launch NAME --from-path [consumed options] -- ARG...`. No later
+  agent word is interpreted by the alias parser. On macOS, the Claude and
+  OpenCode aliases additionally supply the private workspace, strict proxy
+  and shell defaults defined in [the native spec](jail-macos.md#411-launch-credentials-terminal-and-state).
+  The explicit long form retains its own defaults.
 - **Built-in verbs win.** `run`, `tail`, `learn`, `explain`, `doctor`, `gc`,
   `version`, `help` and the proposed `credential` are never launch names on
   the alias path; a launch profile with one of those names stays reachable
@@ -669,7 +674,7 @@ in `frozen-schemas.toml` ship with it):
 
 | Row | Claim |
 |---|---|
-| K33 | The alias equals `run --launch NAME --from-path -- ARG...` (identical policy and argv digests); built-in verbs win; an unknown word exits 2. `--from-path --gate-fd` preserves those bindings and releases only after a valid managed frame; wrong bindings/EOF refuse, and executable/install-root substitution during the wait still refuses. `--attempt-id`, `--profile none`, managed label-only and managed persistent state remain usage errors. |
+| K33 | The alias equals `run --launch NAME --from-path [consumed options] -- ARG...` as defined in §3.1 (identical policy and argv digests); built-in verbs win; an unknown word exits 2. `--from-path --gate-fd` preserves those bindings and releases only after a valid managed frame; wrong bindings/EOF refuse, and executable/install-root substitution during the wait still refuses. `--attempt-id`, `--profile none`, managed label-only and managed persistent state remain usage errors. |
 | K34 | Workspace discovery: a `.git` directory, a `.git` file (worktree, submodule), none (refusal naming `--workspace`), a mount boundary, a symlinked invocation directory; home, its ancestors and `/` refuse, from discovery, from `--workspace` and from the invocation directory of a plain `run` under `agent`, `tool` and `build` (and still run under `none`); a recording `git` placed first on `PATH` is never executed. |
 | K35 | The child starts in the invocation directory beneath the workspace; `roots.cwd` is in the snapshot and changes the digest. |
 | K36 | Resolution: first absolute `PATH` entry; empty and relative entries skipped; symlink chains canonicalized; the install root is read-only inside (a write fails and is journaled as `fs.deny`); every §3.3 refusal fires with its key and names the root. |
